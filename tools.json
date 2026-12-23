@@ -1,0 +1,689 @@
+{
+  "$defs": {
+    "fileEntry": {
+      "properties": {
+        "isDirectory": {
+          "type": "boolean"
+        },
+        "lastModifiedEpochMs": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "isDirectory",
+        "sizeBytes",
+        "lastModifiedEpochMs"
+      ],
+      "type": "object"
+    },
+    "opResult": {
+      "properties": {
+        "destinationSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/operation"
+        },
+        "outputPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "SUCCESS",
+            "FAILED",
+            "SKIPPED"
+          ],
+          "type": "string"
+        },
+        "timestampEpochMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "operation",
+        "status",
+        "message",
+        "timestampEpochMs"
+      ],
+      "type": "object"
+    },
+    "operation": {
+      "description": "One proposed mutation. File ops use sourcePath/destinationPath, UNINSTALL uses packageName, UI ops use uiX/uiY/uiText/scrollDirection. confidence below 0.8 is flagged as a low-confidence plan risk.",
+      "properties": {
+        "confidence": {
+          "default": 1.0,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "destinationPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isSystemApp": {
+          "default": false,
+          "type": "boolean"
+        },
+        "packageName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scrollDirection": {
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "enum": [
+            "MOVE",
+            "COPY",
+            "QUARANTINE",
+            "DELETE_PERMANENT",
+            "UNINSTALL",
+            "UI_TAP",
+            "UI_TYPE",
+            "UI_SCROLL"
+          ],
+          "type": "string"
+        },
+        "uiText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uiX": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uiY": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "plan": {
+      "properties": {
+        "approvalToken": {
+          "type": "string"
+        },
+        "createdAtEpochMs": {
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "operations": {
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "type": "array"
+        },
+        "risks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rollbackPossible": {
+          "type": "boolean"
+        },
+        "totalBytes": {
+          "type": "integer"
+        },
+        "totalItems": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "operations",
+        "totalItems",
+        "totalBytes",
+        "risks",
+        "rollbackPossible",
+        "approvalToken",
+        "createdAtEpochMs"
+      ],
+      "type": "object"
+    },
+    "transaction": {
+      "properties": {
+        "finishedAtEpochMs": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "planId": {
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/opResult"
+          },
+          "type": "array"
+        },
+        "startedAtEpochMs": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "IN_PROGRESS",
+            "COMPLETED",
+            "PARTIAL",
+            "FAILED",
+            "REJECTED",
+            "ROLLED_BACK"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "planId",
+        "status",
+        "results",
+        "startedAtEpochMs"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "Safety-first Android device tools. Flow: READ -> PLAN -> EXECUTE -> VERIFY -> AUDIT. Never fabricate device state: a null read means unavailable, not empty. Never execute without approval: mutating tools require an approved plan token or a fresh screen snapshot. Delete means quarantine first; permanent delete is not enabled in v1.",
+  "name": "phone-tools",
+  "tools": [
+    {
+      "category": "READ",
+      "description": "Manufacturer, model, Android version and SDK level. Returns null when unavailable; never invent these values.",
+      "name": "phone.get_device_info",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "properties": {
+          "androidVersion": {
+            "type": "string"
+          },
+          "manufacturer": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "sdkInt": {
+            "type": "integer"
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Total, free and used storage bytes for shared storage. Returns null when unavailable.",
+      "name": "phone.get_storage_info",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "properties": {
+          "freeBytes": {
+            "type": "integer"
+          },
+          "totalBytes": {
+            "type": "integer"
+          },
+          "usedBytes": {
+            "type": "integer"
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Installed applications. Set includeSystem to include system apps (needed before planning any uninstall, so system apps can be flagged as a risk). Returns null when unavailable.",
+      "name": "phone.list_apps",
+      "parameters": {
+        "properties": {
+          "includeSystem": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "items": {
+          "properties": {
+            "apkPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "isSystem": {
+              "type": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "packageName": {
+              "type": "string"
+            },
+            "sizeBytes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "versionName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "packageName",
+            "label",
+            "isSystem"
+          ],
+          "type": "object"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    {
+      "category": "READ",
+      "description": "List entries in a directory. Returns an empty array when the path does not exist or is not a directory; verify existence with phone.get_file_metadata before planning operations on a path.",
+      "name": "phone.list_directory",
+      "parameters": {
+        "properties": {
+          "limit": {
+            "default": 500,
+            "description": "Maximum entries to return",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Absolute directory path",
+            "type": "string"
+          },
+          "recursive": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "items": {
+          "$ref": "#/$defs/fileEntry"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Metadata for one path, optionally with its SHA-256. Returns null when the path does not exist. Always check existence here before planning a file operation; never assume a file exists.",
+      "name": "phone.get_file_metadata",
+      "parameters": {
+        "properties": {
+          "includeHash": {
+            "default": false,
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/fileEntry"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Group the given files by SHA-256 content hash and return groups with more than one byte-identical file. Missing paths and directories are skipped.",
+      "name": "phone.find_exact_duplicates",
+      "parameters": {
+        "properties": {
+          "paths": {
+            "description": "Candidate file paths, typically from phone.list_directory",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "items": {
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "sha256": {
+              "type": "string"
+            },
+            "sizeBytes": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sha256",
+            "sizeBytes",
+            "paths"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Latest accessibility screen snapshot with its snapshot id. UI actions must reference this exact id; a stale snapshot is refused. Returns null when no snapshot is available.",
+      "name": "phone.get_screen_state",
+      "parameters": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "properties": {
+          "capturedAtEpochMs": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "packageName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "description": "UiNode tree: id, text, contentDescription, className, bounds, clickable, children",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    {
+      "category": "PLAN",
+      "description": "Build a reviewable plan from proposed operations. Computes totalItems, totalBytes, risks (permanent delete, uninstall, system app, overwrite destination, low confidence, missing source) and rollbackPossible, and returns an approvalToken bound to exactly these operations. Creates no device changes. Show the plan and its risks to the user and get explicit approval before phone.execute_plan.",
+      "name": "phone.create_plan",
+      "parameters": {
+        "properties": {
+          "operations": {
+            "items": {
+              "$ref": "#/$defs/operation"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "$ref": "#/$defs/plan"
+      }
+    },
+    {
+      "category": "EXECUTE",
+      "description": "Execute an approved plan in batches (default 20), verifying SHA-256 before/after each file operation and stopping at the first failure. Rejected without executing anything when approvalToken does not match the plan. DELETE_PERMANENT always fails in v1 ('not enabled in v1, use QUARANTINE'); destinations are never overwritten.",
+      "name": "phone.execute_plan",
+      "parameters": {
+        "properties": {
+          "approvalToken": {
+            "description": "Token from phone.create_plan, presented only after the user approved this exact plan",
+            "type": "string"
+          },
+          "batchSize": {
+            "default": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "planId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "planId",
+          "approvalToken"
+        ],
+        "type": "object"
+      },
+      "read_only": false,
+      "requires_approval": true,
+      "returns": {
+        "$ref": "#/$defs/transaction"
+      }
+    },
+    {
+      "category": "EXECUTE",
+      "description": "Perform one UI_TAP, UI_TYPE or UI_SCROLL against the screen captured as snapshotId. Refused when the snapshot is stale or unknown: re-read phone.get_screen_state and re-plan instead of retrying blindly.",
+      "name": "phone.execute_ui_action",
+      "parameters": {
+        "properties": {
+          "op": {
+            "$ref": "#/$defs/operation"
+          },
+          "snapshotId": {
+            "description": "Id from the most recent phone.get_screen_state",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshotId",
+          "op"
+        ],
+        "type": "object"
+      },
+      "read_only": false,
+      "requires_approval": true,
+      "returns": {
+        "$ref": "#/$defs/opResult"
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Re-check that a transaction's outputs still exist with the hashes recorded at execution time.",
+      "name": "phone.verify_transaction",
+      "parameters": {
+        "properties": {
+          "id": {
+            "description": "Transaction id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "type": "boolean"
+      }
+    },
+    {
+      "category": "READ",
+      "description": "Audit log: all transactions, or one transaction when id is given. Every executed, failed and skipped operation has an OpResult here.",
+      "name": "phone.get_transaction_log",
+      "parameters": {
+        "properties": {
+          "id": {
+            "description": "Optional transaction id",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "read_only": true,
+      "requires_approval": false,
+      "returns": {
+        "items": {
+          "$ref": "#/$defs/transaction"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "category": "EXECUTE",
+      "description": "Undo a transaction: restore quarantined files from the manifest (hash-verified), move moved files back, and remove copies the transaction made. Refuses to overwrite paths that are occupied again or files changed since the transaction.",
+      "name": "phone.rollback_transaction",
+      "parameters": {
+        "properties": {
+          "id": {
+            "description": "Transaction id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "read_only": false,
+      "requires_approval": true,
+      "returns": {
+        "$ref": "#/$defs/opResult"
+      }
+    }
+  ],
+  "version": "1.0.0"
+}
