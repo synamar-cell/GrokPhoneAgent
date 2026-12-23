@@ -7,6 +7,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import com.grokphoneagent.tools.AppEntry
+import com.grokphoneagent.tools.AuditLog
+import com.grokphoneagent.tools.DuplicateExecutor
+import com.grokphoneagent.tools.TransactionStore
 import com.grokphoneagent.tools.DeviceInfo
 import com.grokphoneagent.tools.LocalPhoneTools
 import com.grokphoneagent.tools.OpResult
@@ -121,6 +124,24 @@ class AndroidPhoneTools(context: Context) : LocalPhoneTools(
         private const val QUERY_ALL_PACKAGES = "android.permission.QUERY_ALL_PACKAGES"
 
         fun hasAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
+
+        /**
+         * Step 4 duplicate executor sharing the same quarantine base
+         * as the plan manager. History + audit log persist in the
+         * app files dir so they survive restarts.
+         */
+        fun duplicateExecutor(context: Context): DuplicateExecutor {
+            val quarantineManager = QuarantineManager(quarantineBaseDir(context))
+            return DuplicateExecutor(
+                quarantineManager = quarantineManager,
+                planManager = PlanManager(quarantineManager),
+                store = TransactionStore(File(context.filesDir, "duplicate-transactions.tsv")),
+                audit = AuditLog(File(context.filesDir, "duplicate-audit.log"))
+            )
+        }
+
+        fun auditLogFile(context: Context): File =
+            File(context.filesDir, "duplicate-audit.log")
 
         fun quarantineBaseDir(context: Context): File {
             val externalRoot = Environment.getExternalStorageDirectory()

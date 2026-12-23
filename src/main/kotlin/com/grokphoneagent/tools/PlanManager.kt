@@ -87,10 +87,14 @@ class PlanManager(
     fun executePlan(
         planId: String,
         approvalToken: String,
-        batchSize: Int = PhoneTools.DEFAULT_BATCH_SIZE
+        batchSize: Int = PhoneTools.DEFAULT_BATCH_SIZE,
+        // Step 4: caller may pre-generate the transaction id at plan
+        // time so the approval dialog can show the exact quarantine
+        // destination (<base>/.grok_quarantine/<transactionId>/).
+        transactionId: String = idGenerator(),
+        groupSha256: String? = null
     ): Transaction {
         val startedAt = clock()
-        val transactionId = idGenerator()
         val plan = plans[planId]
         if (plan == null) {
             return record(
@@ -133,7 +137,7 @@ class PlanManager(
                     )
                     continue
                 }
-                val result = executeOperation(op, transactionId)
+                val result = executeOperation(op, transactionId, groupSha256)
                 results += result
                 if (result.status == OpStatus.FAILED) failed = true
             }
@@ -158,7 +162,7 @@ class PlanManager(
         )
     }
 
-    private fun executeOperation(op: Operation, transactionId: String): OpResult {
+    private fun executeOperation(op: Operation, transactionId: String, groupSha256: String? = null): OpResult {
         return when (op.type) {
             OpType.DELETE_PERMANENT -> OpResult(
                 operation = op,
@@ -178,19 +182,19 @@ class PlanManager(
                 message = "UI actions must go through executeUiAction with a fresh snapshotId, not a plan",
                 timestampEpochMs = clock()
             )
-            OpType.QUARANTINE -> executeQuarantine(op, transactionId)
+            OpType.QUARANTINE -> executeQuarantine(op, transactionId, groupSha256)
             OpType.MOVE -> executeMoveOrCopy(op, move = true)
             OpType.COPY -> executeMoveOrCopy(op, move = false)
         }
     }
 
-    private fun executeQuarantine(op: Operation, transactionId: String): OpResult {
+    private fun executeQuarantine(op: Operation, transactionId: String, groupSha256: String? = null): OpResult {
         val sourcePath = op.sourcePath
             ?: return failed(op, "QUARANTINE requires sourcePath")
         val source = File(sourcePath)
         if (!source.exists()) return failed(op, "source does not exist: $sourcePath")
         val hashBefore = if (source.isFile) Hashing.sha256File(source) else null
-        val result = quarantineManager.quarantine(source, transactionId)
+        val result = quarantineManager.quarantine(source, transactionId, groupSha256)
         return result.fold(
             onSuccess = { entry ->
                 OpResult(

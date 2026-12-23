@@ -7,7 +7,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Step 3 — real duplicate finder, READ + PLAN only.
+ * Step 3/4 — real duplicate finder. Step 3 was READ + PLAN only;
+ * Step 4 enables EXECUTE for ONE exact group at a time through
+ * [DuplicateExecutor] (approval dialog, re-hash abort, quarantine,
+ * verify, rollback). All-groups stays plan-only.
  *
  * Safety contract:
  *  - Scanning never modifies, moves or deletes anything.
@@ -20,8 +23,15 @@ import java.util.Locale
  *  - A cancelled scan returns partial results explicitly marked
  *    [DuplicateScanResult.cancelled]; they must never be presented
  *    as a complete scan.
- *  - Plans built from these results keep the oldest file and propose
- *    QUARANTINE for the rest. Step 3 UI never executes such a plan.
+ *  - KEEP selection (Step 4 audit addendum): a non-hidden, named
+ *    file with a real extension is preferred over temp/hidden
+ *    copies (.org.chromium.*, dotfiles, no-extension temp names);
+ *    oldest wins only among equally-preferred copies. A temp/hidden
+ *    file must NEVER be KEEP when a named copy exists. If every
+ *    copy is temp/hidden, the group is REVIEW_REQUIRED and
+ *    execution is blocked. A named-vs-temp timestamp tie is
+ *    resolved by this preference to the named file and is NOT
+ *    blocked (Group 1 shape); only a temp/hidden KEEP blocks.
  *
  * Skipped while walking: any `.grok_quarantine` directory (our own
  * quarantine store), any `Android/data` subtree, symlinked
@@ -47,8 +57,11 @@ object DuplicateFinder {
 
     /**
      * Byte-identical files (same size + same SHA-256).
-     * [keep] is the oldest file; [candidates] are the proposed
-     * QUARANTINE targets. [reclaimableBytes] assumes keeping one copy.
+     * [keep] is the preferred copy (see [selectKeep]); [candidates]
+     * are the proposed QUARANTINE targets. [reclaimableBytes]
+     * assumes keeping one copy. [executable] is false when KEEP
+     * would still be a temp/hidden file: such a group is
+     * REVIEW_REQUIRED and must never execute.
      */
     data class ExactDuplicateGroup(
         val sha256: String,
@@ -60,6 +73,12 @@ object DuplicateFinder {
         val reclaimableBytes: Long get() = sizeBytes * (files.size - 1)
         val keep: ScannedFile get() = selectKeep(files)
         val candidates: List<ScannedFile> get() = files.filter { it.path != keep.path }
+        val keepIsTempOrHidden: Boolean get() = isTempOrHidden(keep.path)
+        val executable: Boolean get() = !keepIsTempOrHidden
+        val blockedReason: String?
+            get() = if (executable) null else
+                "REVIEW_REQUIRED: every copy is a temp/hidden file, so KEEP would be " +
+                    "temp/hidden (${keep.path}); execution blocked"
     }
 
     /**
@@ -96,14 +115,45 @@ object DuplicateFinder {
     }
 
     /**
-     * Keep-oldest selection. Oldest modified time wins; ties break
-     * deterministically by shortest path, then lexicographic path,
-     * so the same scan always proposes keeping the same file.
+     * True for temp/hidden copies that must never be KEEP when a
+     * named copy exists: dotfiles / hidden path segments,
+     * `.org.chromium.*` browser temp files, temp extensions, and
+     * names with no real extension (e.g. bare numeric temp names).
+     * A "real extension" is 1-10 alphanumeric chars containing a
+     * letter, after a dot that is not the first character.
+     */
+    fun isTempOrHidden(path: String): Boolean {
+        val segments = path.split('/', '\\').filter { it.isNotEmpty() }
+        if (segments.any { it.startsWith(".") && it != "." && it != ".." }) return true
+        val name = segments.lastOrNull() ?: return true
+        val lower = name.lowercase(Locale.US)
+        if (lower.contains(".org.chromium.")) return true
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0) return true // no extension: temp name
+        val extension = name.substring(dot + 1)
+        if (extension.isEmpty() || extension.length > 10) return true
+        if (!extension.all { it.isLetterOrDigit() }) return true
+        if (extension.none { it.isLetter() }) return true
+        if (extension.lowercase(Locale.US) in TEMP_EXTENSIONS) return true
+        return false
+    }
+
+    private val TEMP_EXTENSIONS = setOf("tmp", "temp", "part", "crdownload", "download", "partial")
+
+    /**
+     * KEEP selection (Step 4 addendum, NOT oldest-only):
+     * (a) non-hidden named file with a real extension first,
+     * (b) temp/hidden copies last, (c) then oldest modified,
+     * ties by shortest path then lexicographic. So a named PDF
+     * newer than a temp copy is KEEP (Group 7), and a named .apk
+     * tied on timestamp with a temp copy is KEEP and executable
+     * (Group 1) — the tie is resolved by preference, not blocked.
      */
     fun selectKeep(files: List<ScannedFile>): ScannedFile {
         require(files.isNotEmpty()) { "selectKeep needs at least one file" }
         return files.minWith(
-            compareBy<ScannedFile> { it.lastModifiedEpochMs }
+            compareBy<ScannedFile> { if (isTempOrHidden(it.path)) 1 else 0 }
+                .thenBy { it.lastModifiedEpochMs }
                 .thenBy { it.path.length }
                 .thenBy { it.path }
         )
@@ -115,9 +165,13 @@ object DuplicateFinder {
             Operation(OpType.QUARANTINE, sourcePath = candidate.path)
         }
 
-    /** QUARANTINE operations for every exact group. */
+    /**
+     * QUARANTINE operations for every executable exact group.
+     * REVIEW_REQUIRED (temp/hidden-KEEP) groups are excluded: they
+     * must never be planned into an executable set.
+     */
     fun quarantineOperations(groups: List<ExactDuplicateGroup>): List<Operation> =
-        groups.flatMap { quarantineOperations(it) }
+        groups.filter { it.executable }.flatMap { quarantineOperations(it) }
 
     /**
      * Recursive scan of [roots]. [onProgress] receives
@@ -332,7 +386,7 @@ object DuplicateFinder {
     ): String {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val report = StringBuilder()
-        report.appendLine("GrokPhoneAgent — Duplicate Finder Audit (Step 3, READ + PLAN only)")
+        report.appendLine("GrokPhoneAgent — Duplicate Finder Audit (Step 4: one-group EXECUTE, all-groups plan-only)")
         report.appendLine("Generated: ${dateFormat.format(Date(generatedAtEpochMs))}")
         if (deviceDescription != null) report.appendLine("Device: $deviceDescription")
         report.appendLine("Scan roots: ${result.roots.joinToString(", ")}")
@@ -347,10 +401,10 @@ object DuplicateFinder {
         report.appendLine(
             "Exact duplicate groups: ${result.exactGroups.size}, " +
                 "duplicate files: ${result.duplicateFileCount}, " +
-                "quarantine candidates (keep oldest): ${result.quarantineCandidateCount}, " +
+                "quarantine candidates (keep preferred copy): ${result.quarantineCandidateCount}, " +
                 "total reclaimable if keep 1 per group: ${result.totalReclaimableBytes} bytes"
         )
-        report.appendLine("EXECUTE DISABLED IN STEP 3 — no file was moved, quarantined or deleted.")
+        report.appendLine("Step 4: EXECUTE is enabled for ONE exact group at a time only, after approval + re-hash. ALL GROUPS plan is plan-only. REVIEW_REQUIRED groups never execute. This report itself moved nothing.")
         report.appendLine()
 
         result.exactGroups.forEachIndexed { index, group ->
@@ -359,8 +413,11 @@ object DuplicateFinder {
                     "count=${group.count}, size each=${group.sizeBytes} bytes, " +
                     "reclaimable=${group.reclaimableBytes} bytes"
             )
+            if (!group.executable) {
+                report.appendLine("  ${group.blockedReason}")
+            }
             for (file in group.files) {
-                val role = if (file.path == group.keep.path) "KEEP (oldest)" else "QUARANTINE candidate"
+                val role = if (file.path == group.keep.path) "KEEP (preferred copy)" else "QUARANTINE candidate"
                 report.appendLine(
                     "  [$role] ${file.path} " +
                         "(modified ${dateFormat.format(Date(file.lastModifiedEpochMs))})"

@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.grokphoneagent.tools.DuplicateExecutor
 import com.grokphoneagent.tools.DuplicateFinder
 import com.grokphoneagent.tools.OpType
 import com.grokphoneagent.tools.Operation
@@ -24,13 +25,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Minimal Step 2/3 UI. READ-only except one quarantine test button,
- * which still goes through PLAN -> approval dialog -> EXECUTE with
- * the plan's approval token, and offers rollback afterwards.
- * Step 3 adds the duplicate finder: READ + PLAN only. Its plan
- * dialog has CANCEL only ("EXECUTE DISABLED IN STEP 3"); there is
- * deliberately no executePlan call path for real user files here.
- * No DELETE_PERMANENT or UNINSTALL execution exists in this build.
+ * Minimal Step 2/3/4 UI. READ-only except the quarantine test and,
+ * from Step 4, ONE exact-duplicate group at a time: approval dialog
+ * (KEEP/candidate paths, destination, risks, rollback) -> re-hash
+ * abort check -> quarantine candidates only -> verify -> history
+ * with rollback. All-groups stays plan-only; REVIEW_REQUIRED never
+ * executes. No DELETE_PERMANENT or UNINSTALL exists in this build.
  */
 class MainActivity : Activity() {
 
@@ -82,6 +82,7 @@ class MainActivity : Activity() {
         exportButton = button("Export Audit Log (.txt)") { exportAuditLog() }
             .apply { isEnabled = false }
         layout.addView(exportButton)
+        layout.addView(button("TRANSACTION HISTORY / ROLLBACK") { showTransactionHistory() })
         output = TextView(this).apply {
             text = "Grant storage access, enable the accessibility service, " +
                 "then Run READ Audit."
@@ -256,7 +257,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // ---- Step 3: duplicate finder (READ + PLAN only) ----
+    // ---- Step 3/4: duplicate finder; Step 4 one-group EXECUTE ----
 
     private fun findDuplicates() {
         if (scanning) {
@@ -336,7 +337,7 @@ class MainActivity : Activity() {
                 "reclaimable if keep 1 per group: ${formatBytes(result.totalReclaimableBytes)} " +
                 "(${result.totalReclaimableBytes} bytes)."
         )
-        text.appendLine("EXECUTE DISABLED IN STEP 3 — plan only, nothing will be moved.")
+        text.appendLine("Step 4: EXECUTE enabled for ONE exact group at a time (approval + re-hash). ALL GROUPS plan is plan-only. REVIEW_REQUIRED never executes.")
         text.appendLine()
 
         val maxGroupsShown = 50
@@ -346,8 +347,11 @@ class MainActivity : Activity() {
                     "size each ${formatBytes(group.sizeBytes)}, " +
                     "reclaimable ${formatBytes(group.reclaimableBytes)}"
             )
+            if (!group.executable) {
+                text.appendLine("  ${group.blockedReason}")
+            }
             for (file in group.files) {
-                val role = if (file.path == group.keep.path) "KEEP (oldest)" else "QUARANTINE candidate"
+                val role = if (file.path == group.keep.path) "KEEP (preferred copy)" else "QUARANTINE candidate"
                 text.appendLine("  [$role] ${file.path}")
             }
             text.appendLine()
@@ -396,9 +400,11 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Builds a real plan via PlanManager (keep-oldest, QUARANTINE
-     * candidates) and shows totals/risks/rollback. Step 3: CANCEL
-     * only — deliberately no execute path for real user files.
+     * Step 4 plan dialog. ONE group: full KEEP/candidate paths,
+     * items, bytes, exact quarantine destination, risks, rollback
+     * note, CANCEL + APPROVE QUARANTINE (Cancel only when the group
+     * is REVIEW_REQUIRED/blocked). ALL groups: plan-only, Cancel
+     * only — execution is one group at a time in Step 4.
      */
     private fun showDuplicatePlan(
         groups: List<DuplicateFinder.ExactDuplicateGroup>,
@@ -409,34 +415,173 @@ class MainActivity : Activity() {
             return
         }
         Thread {
-            val tools = AndroidPhoneTools(this)
-            val operations = DuplicateFinder.quarantineOperations(groups)
-            val plan: Plan = tools.createPlan(operations)
-            val keepLines = groups.take(10).joinToString("\n") { group ->
-                "KEEP (oldest): ${group.keep.path}"
-            }
-            val moreKeeps = if (groups.size > 10) {
-                "\n…and ${groups.size - 10} more KEEP files (see audit log)"
+            val executor = AndroidPhoneTools.duplicateExecutor(this)
+            val single = groups.size == 1
+            val duplicatePlan = if (single) {
+                executor.createGroupPlan(groups.single(), scopeLabel)
             } else {
-                ""
+                executor.createAllGroupsPlan(groups, scopeLabel)
+            }
+            val plan = duplicatePlan.plan
+            val message = StringBuilder()
+            if (single) {
+                val group = groups.single()
+                message.appendLine("Group hash: ${group.sha256}")
+                message.appendLine("KEEP (never moved): ${group.keep.path}")
+                message.appendLine("QUARANTINE candidates:")
+                group.candidates.forEach { message.appendLine("  ${it.path}") }
+            } else {
+                val blocked = groups.count { !it.executable }
+                groups.take(10).forEach { group ->
+                    message.appendLine("KEEP (never moved): ${group.keep.path}")
+                }
+                if (groups.size > 10) {
+                    message.appendLine("…and ${groups.size - 10} more KEEP files (see audit log)")
+                }
+                if (blocked > 0) {
+                    message.appendLine(
+                        "$blocked REVIEW_REQUIRED group(s) excluded from this plan " +
+                            "(temp/hidden KEEP — never executable)."
+                    )
+                }
+            }
+            message.appendLine("Items (quarantine candidates): ${plan.totalItems}")
+            message.appendLine("Total bytes: ${plan.totalBytes} (${formatBytes(plan.totalBytes)})")
+            message.appendLine("Quarantine destination: ${duplicatePlan.quarantineDestination}")
+            message.appendLine(
+                "Risks: ${if (plan.risks.isEmpty()) "none" else plan.risks.joinToString("; ")}"
+            )
+            message.appendLine(
+                "Rollback: ${if (plan.rollbackPossible) "possible" else "NOT possible"} — " +
+                    "candidates move to quarantine with manifest.json and can be restored " +
+                    "from TRANSACTION HISTORY. Nothing is permanently deleted."
+            )
+            if (!duplicatePlan.executable) {
+                message.appendLine()
+                message.appendLine(duplicatePlan.blockedReason ?: "Not executable.")
+                message.appendLine("No file will be moved.")
             }
             runOnUiThread {
-                AlertDialog.Builder(this)
+                val dialog = AlertDialog.Builder(this)
                     .setTitle("Quarantine plan — $scopeLabel")
-                    .setMessage(
-                        "Items (quarantine candidates): ${plan.totalItems}\n" +
-                            "Total bytes: ${plan.totalBytes} (${formatBytes(plan.totalBytes)})\n" +
-                            "Rollback possible: ${plan.rollbackPossible}\n" +
-                            "Risks: ${if (plan.risks.isEmpty()) "none" else plan.risks.joinToString("; ")}\n\n" +
-                            keepLines + moreKeeps + "\n\n" +
-                            "EXECUTE DISABLED IN STEP 3\n" +
-                            "This plan will NOT run. No real file will be moved, " +
-                            "quarantined or deleted in Step 3."
-                    )
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    .setMessage(message.toString())
+                    .setNegativeButton("CANCEL", null)
+                if (single && duplicatePlan.executable) {
+                    dialog.setPositiveButton("APPROVE QUARANTINE") { _, _ ->
+                        executeDuplicatePlan(executor, duplicatePlan)
+                    }
+                }
+                dialog.show()
             }
         }.start()
+    }
+
+    /** Approved one-group execution: re-hash, move, verify, report. */
+    private fun executeDuplicatePlan(
+        executor: DuplicateExecutor,
+        duplicatePlan: DuplicateExecutor.DuplicatePlan
+    ) {
+        output.text = "Re-hashing KEEP + candidates, then quarantining…"
+        Thread {
+            val report = executor.execute(duplicatePlan, approved = true)
+            val text = StringBuilder()
+            text.appendLine("Transaction ${report.transactionId}")
+            text.appendLine("Status: ${report.status}")
+            text.appendLine(report.message)
+            if (report.checks.isNotEmpty()) {
+                text.appendLine()
+                text.appendLine("VERIFY checks:")
+                report.checks.forEach { check ->
+                    text.appendLine("  ${check.name}: ${check.passed} (${check.detail})")
+                }
+            }
+            text.appendLine()
+            text.appendLine(
+                "Use TRANSACTION HISTORY / ROLLBACK to restore. " +
+                    "Re-run FIND EXACT DUPLICATES to refresh the groups."
+            )
+            runOnUiThread {
+                output.text = text.toString()
+                // Scan results are stale after a move/abort decision.
+                planAllButton.isEnabled = false
+                planOneButton.isEnabled = false
+            }
+        }.start()
+    }
+
+    /** Persisted history with ROLLBACK per completed transaction. */
+    private fun showTransactionHistory() {
+        Thread {
+            val executor = AndroidPhoneTools.duplicateExecutor(this)
+            val history = executor.history()
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+            val text = StringBuilder()
+            if (history.isEmpty()) {
+                text.appendLine("No duplicate transactions yet.")
+            } else {
+                text.appendLine("Transaction history (newest first):")
+                history.forEach { record ->
+                    text.appendLine()
+                    text.appendLine("ID: ${record.id}")
+                    text.appendLine("Time: ${dateFormat.format(Date(record.timeEpochMs))}")
+                    text.appendLine("Group hash: ${record.groupSha256}")
+                    text.appendLine(
+                        "Items: ${record.items}, bytes: ${record.bytes} " +
+                            "(${formatBytes(record.bytes)}), status: ${record.status}"
+                    )
+                    text.appendLine("KEEP: ${record.keepPath}")
+                    record.candidatePaths.forEach {
+                        text.appendLine("Candidate: $it")
+                    }
+                    text.appendLine("Quarantine: ${record.quarantineDir}")
+                    if (record.message != null) text.appendLine(record.message)
+                }
+            }
+            val rollbackable = history.filter { executor.canRollback(it) }
+            runOnUiThread {
+                output.text = text.toString()
+                if (rollbackable.isNotEmpty()) {
+                    val labels = rollbackable.map { record ->
+                        "ROLLBACK ${record.id.take(8)}… ${record.status}, " +
+                            "${record.items} item(s), ${formatBytes(record.bytes)}, " +
+                            dateFormat.format(Date(record.timeEpochMs))
+                    }.toTypedArray()
+                    AlertDialog.Builder(this)
+                        .setTitle("Rollback a transaction?")
+                        .setItems(labels) { _, which ->
+                            confirmRollback(executor, rollbackable[which].id)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmRollback(executor: DuplicateExecutor, transactionId: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Roll back transaction?")
+            .setMessage(
+                "Restore quarantined candidates to their original paths?\n" +
+                    "Transaction: $transactionId\n" +
+                    "Rollback refuses if a destination already exists, " +
+                    "and verifies hashes after restoring."
+            )
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("ROLLBACK") { _, _ ->
+                Thread {
+                    val report = executor.rollback(transactionId)
+                    val text = StringBuilder()
+                    text.appendLine("Rollback transaction ${report.transactionId}")
+                    text.appendLine("Status: ${report.status}")
+                    text.appendLine(report.message)
+                    report.checks.forEach { check ->
+                        text.appendLine("  ${check.name}: ${check.passed}")
+                    }
+                    runOnUiThread { output.text = text.toString() }
+                }.start()
+            }
+            .show()
     }
 
     private fun exportAuditLog() {
@@ -451,7 +596,18 @@ class MainActivity : Activity() {
             val deviceDescription = device?.let {
                 "${it.manufacturer} ${it.model}, Android ${it.androidVersion} (SDK ${it.sdkInt})"
             }
-            val report = DuplicateFinder.buildAuditReport(scan, deviceDescription)
+            val executor = AndroidPhoneTools.duplicateExecutor(this)
+            val auditText = AndroidPhoneTools.auditLogFile(this)
+                .let { if (it.exists()) it.readText() else "" }
+            val historyText = executor.history().joinToString("\n") { record ->
+                "${record.id} ${record.status} group=${record.groupSha256} " +
+                    "items=${record.items} bytes=${record.bytes} keep=${record.keepPath} " +
+                    "candidates=${record.candidatePaths.joinToString(",")}"
+            }
+            val report = DuplicateFinder.buildAuditReport(scan, deviceDescription) +
+                "\nTransaction history:\n" + historyText +
+                "\n\nAudit log (PLAN_CREATED/APPROVED/REHASH_OK/ABORT/MOVED/VERIFIED/ROLLED_BACK):\n" +
+                auditText
             val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val fileName = "grokphoneagent-duplicates-$timestamp.txt"
             val downloadDir =

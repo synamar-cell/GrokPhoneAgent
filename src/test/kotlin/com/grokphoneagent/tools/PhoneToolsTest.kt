@@ -4,7 +4,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Phone Tools unit tests (v1 + Step 2 + Step 3 duplicate finder). Plain Kotlin runner (no JUnit/Android
+ * Phone Tools unit tests (v1 + Step 2 + Step 3 finder + Step 4 executor). Plain Kotlin runner (no JUnit/Android
  * dependency) so they compile and run with kotlinc alone:
  *
  *   kotlinc (the three Phone Tools sources plus this test file) \
@@ -53,6 +53,14 @@ private class Fixture {
         root.deleteRecursively()
     }
 }
+
+/** Step 4 executor wired to a fixture root (history/audit inside it). */
+private fun step4Executor(f: Fixture): DuplicateExecutor = DuplicateExecutor(
+    quarantineManager = f.quarantineManager,
+    planManager = PlanManager(f.quarantineManager),
+    store = TransactionStore(File(f.root, "transactions.tsv")),
+    audit = AuditLog(File(f.root, "audit.log"))
+)
 
 fun main() {
     test("plan token mismatch is rejected and nothing executes") {
@@ -519,11 +527,278 @@ fun main() {
             )
             check(report.contains("EXACT GROUP 1"), "report lists exact group")
             check(report.contains(a.absolutePath), "report lists full paths")
-            check(report.contains("KEEP (oldest)"), "report marks KEEP")
-            check(report.contains("EXECUTE DISABLED IN STEP 3"), "report states execute disabled")
+            check(report.contains("KEEP (preferred copy)"), "report marks KEEP")
+            check(report.contains("ALL GROUPS plan is plan-only"), "report states all-groups plan-only")
             check(!report.contains(secret), "report never contains file contents")
             val cancelledReport = DuplicateFinder.buildAuditReport(cancelled)
             check(cancelledReport.contains("PARTIAL"), "cancelled report warns partial")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+
+    // ---- Step 4: one-group EXECUTE ----
+
+    test("Step 4 Group 7 shape: temp oldest, named PDF newer -> KEEP is the PDF") {
+        val temp = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Download/.org.chromium.123456", 100, 1_000
+        )
+        val pdf = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Download/Signed-PS-document.pdf", 100, 2_000
+        )
+        val group = DuplicateFinder.ExactDuplicateGroup("b".repeat(64), 100, listOf(temp, pdf))
+        checkEquals(pdf.path, group.keep.path, "named PDF is KEEP despite being newer")
+        checkEquals(listOf(temp.path), group.candidates.map { it.path }, "temp file is the candidate")
+        check(group.executable, "group with named KEEP is executable")
+        check(DuplicateFinder.isTempOrHidden(temp.path), "chromium temp detected")
+        check(!DuplicateFinder.isTempOrHidden(pdf.path), "named PDF is not temp/hidden")
+    }
+
+    test("Step 4 Group 1 shape: equal timestamps, named .apk vs temp -> KEEP .apk, executable") {
+        val temp = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Download/.org.chromium.789012", 100, 5_000
+        )
+        val apk = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Download/app-release.apk", 100, 5_000
+        )
+        val group = DuplicateFinder.ExactDuplicateGroup("c".repeat(64), 100, listOf(temp, apk))
+        checkEquals(apk.path, group.keep.path, "named .apk wins the timestamp tie")
+        check(group.executable, "named-vs-temp tie resolved by preference is NOT blocked")
+        checkEquals(null, group.blockedReason, "no blocked reason")
+        // No-extension and dotfile copies are temp/hidden too.
+        check(DuplicateFinder.isTempOrHidden("/storage/Download/123456789"), "no-extension temp")
+        check(DuplicateFinder.isTempOrHidden("/storage/Download/.hidden.pdf"), "dotfile")
+        check(DuplicateFinder.isTempOrHidden("/storage/Download/.hidden/file.pdf"), "hidden dir")
+        check(!DuplicateFinder.isTempOrHidden("/storage/Download/video.mp4"), "named video")
+    }
+
+    test("Step 4: temp-only group is REVIEW_REQUIRED and execution blocked, moves nothing") {
+        val f = Fixture()
+        try {
+            val content = "t".repeat(100)
+            val a = f.file("Download/.org.chromium.111", content)
+            val b = f.file("Documents/.org.chromium.222", content)
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            )
+            val group = result.exactGroups.single()
+            check(!group.executable, "temp-only group not executable")
+            check(
+                group.blockedReason?.contains("REVIEW_REQUIRED") == true,
+                "blocked reason is REVIEW_REQUIRED: ${group.blockedReason}"
+            )
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "temp-only group")
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.ABORTED, report.status, "execute refused")
+            check(a.exists() && b.exists(), "nothing moved")
+            checkEquals(
+                0,
+                DuplicateFinder.quarantineOperations(result.exactGroups).size,
+                "blocked group excluded from all-groups operations"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 4: rehash mismatch aborts whole transaction, moves nothing") {
+        val f = Fixture()
+        try {
+            val content = "d".repeat(100)
+            val keep = f.file("Download/keep.bin", content)
+            val candidate = f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            // Candidate changes after the scan (same size, new hash).
+            candidate.writeText("e".repeat(100))
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 1")
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.ABORTED, report.status, "aborted on rehash mismatch")
+            check(report.message.contains("hash changed"), "abort reason shown: ${report.message}")
+            check(keep.exists() && candidate.exists(), "KEEP and candidate untouched")
+            checkEquals(content, keep.readText(), "KEEP content unchanged")
+            val history = executor.history()
+            checkEquals(1, history.size, "aborted transaction recorded in history")
+            checkEquals(DuplicateExecutor.ABORTED, history.single().status, "history status ABORTED")
+            val audit = File(f.root, "audit.log").readText()
+            check(audit.contains("PLAN_CREATED"), "audit PLAN_CREATED")
+            check(audit.contains("APPROVED"), "audit APPROVED")
+            check(audit.contains("ABORT"), "audit ABORT")
+            check(!audit.contains("MOVED"), "audit has no MOVED")
+            // Missing KEEP also aborts.
+            val f2 = Fixture()
+            try {
+                val k2 = f2.file("Download/keep.bin", content)
+                f2.file("Documents/copy.bin", content)
+                val g2 = DuplicateFinder.scan(
+                    roots = listOf(File(f2.root, "Download"), File(f2.root, "Documents")),
+                    minFileSizeBytes = 10
+                ).exactGroups.single()
+                check(k2.delete(), "delete KEEP to simulate disappearance")
+                val ex2 = step4Executor(f2)
+                val r2 = ex2.execute(ex2.createGroupPlan(g2, "group 1"), approved = true)
+                checkEquals(DuplicateExecutor.ABORTED, r2.status, "missing KEEP aborts")
+                check(r2.message.contains("KEEP file missing"), "reason: ${r2.message}")
+                check(File(f2.root, "Documents/copy.bin").exists(), "candidate not moved")
+            } finally {
+                f2.cleanup()
+            }
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 4: approved one-group execute quarantines candidate, verifies, KEEP untouched") {
+        val f = Fixture()
+        try {
+            val content = "q".repeat(100)
+            val keep = f.file("Download/Signed-PS-document.pdf", content)
+            keep.setLastModified(2_000)
+            val temp = f.file("Download/.org.chromium.424242", content)
+            temp.setLastModified(1_000)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            checkEquals(keep.absolutePath, group.keep.path, "KEEP is named PDF")
+            check(group.candidates.none { it.path == group.keep.path }, "KEEP never in candidates")
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 7")
+            check(
+                plan.quarantineDestination.endsWith(".grok_quarantine/${plan.transactionId}"),
+                "dialog destination is exact tx dir: ${plan.quarantineDestination}"
+            )
+            // No approval = no move.
+            val refused = executor.execute(plan, approved = false)
+            checkEquals(DuplicateExecutor.ABORTED, refused.status, "unapproved refused")
+            check(temp.exists(), "unapproved moved nothing")
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.COMPLETED, report.status, "completed: ${report.message}")
+            check(report.allChecksPassed, "all verify checks true: ${report.checks}")
+            check(report.checks.all { it.passed }, "each check reported true")
+            check(keep.exists() && keep.readText() == content, "KEEP present, unchanged")
+            check(!temp.exists(), "candidate gone from original")
+            val manifest = f.quarantineManager.readManifest(plan.transactionId)
+            checkEquals(1, manifest.size, "one manifest entry")
+            checkEquals(temp.absolutePath, manifest.single().originalPath, "manifest original path")
+            checkEquals(100L, manifest.single().sizeBytes, "manifest size")
+            checkEquals(group.sha256, manifest.single().groupSha256, "manifest group hash")
+            check(File(manifest.single().quarantinePath).exists(), "candidate in quarantine")
+            val audit = File(f.root, "audit.log").readText()
+            for (event in listOf("PLAN_CREATED", "APPROVED", "REHASH_OK", "MOVED", "VERIFIED")) {
+                check(audit.contains(event), "audit contains $event")
+            }
+            check(audit.contains(plan.transactionId), "audit carries transaction id")
+            // History persists across executor instances (app restart).
+            val history = step4Executor(f).history()
+            checkEquals(1, history.size, "history persisted")
+            checkEquals(DuplicateExecutor.COMPLETED, history.single().status, "history COMPLETED")
+            checkEquals(group.sha256, history.single().groupSha256, "history group hash")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 4: rollback restores candidate, verifies hash, history updated") {
+        val f = Fixture()
+        try {
+            val content = "r".repeat(100)
+            val keep = f.file("Download/keep.bin", content)
+            val candidate = f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 1")
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.COMPLETED, report.status, "executed")
+            val movedCandidate = group.candidates.single().path
+            check(!File(movedCandidate).exists(), "candidate quarantined")
+            // Fresh executor (restart) rolls back from persisted history.
+            val rollback = step4Executor(f).rollback(plan.transactionId)
+            checkEquals(DuplicateExecutor.ROLLED_BACK, rollback.status, "rolled back: ${rollback.message}")
+            check(rollback.checks.all { it.passed }, "restore hash checks true")
+            check(File(movedCandidate).exists(), "candidate restored to original path")
+            checkEquals(content, File(movedCandidate).readText(), "restored content identical")
+            check(keep.exists() && candidate.exists(), "both copies present again")
+            checkEquals(
+                DuplicateExecutor.ROLLED_BACK,
+                step4Executor(f).history().single().status,
+                "history shows ROLLED_BACK"
+            )
+            check(File(f.root, "audit.log").readText().contains("ROLLED_BACK"), "audit ROLLED_BACK")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 4: rollback refuses overwrite when destination exists again") {
+        val f = Fixture()
+        try {
+            val content = "o".repeat(100)
+            f.file("Download/keep.bin", content)
+            f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 1")
+            checkEquals(
+                DuplicateExecutor.COMPLETED,
+                executor.execute(plan, approved = true).status,
+                "executed"
+            )
+            val candidatePath = group.candidates.single().path
+            // A new file appears at the original path.
+            File(candidatePath).writeText("new file, do not overwrite")
+            val rollback = executor.rollback(plan.transactionId)
+            checkEquals(DuplicateExecutor.FAILED, rollback.status, "rollback refused")
+            check(
+                rollback.message.contains("already exists"),
+                "refusal reason: ${rollback.message}"
+            )
+            checkEquals(
+                "new file, do not overwrite",
+                File(candidatePath).readText(),
+                "existing destination never overwritten"
+            )
+            check(
+                f.quarantineManager.readManifest(plan.transactionId).isNotEmpty(),
+                "quarantine copy retained after refused rollback"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 4: all-groups plan cannot execute") {
+        val f = Fixture()
+        try {
+            val content = "a".repeat(100)
+            val keep = f.file("Download/keep.bin", content)
+            val candidate = f.file("Documents/copy.bin", content)
+            val groups = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups
+            val executor = step4Executor(f)
+            val plan = executor.createAllGroupsPlan(groups, "all groups")
+            check(!plan.executable, "all-groups plan-only")
+            check(
+                plan.blockedReason?.contains("ALL GROUPS EXECUTE DISABLED IN STEP 4") == true,
+                "blocked reason: ${plan.blockedReason}"
+            )
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.ABORTED, report.status, "all-groups execute refused")
+            check(keep.exists() && candidate.exists(), "nothing moved")
         } finally {
             f.cleanup()
         }

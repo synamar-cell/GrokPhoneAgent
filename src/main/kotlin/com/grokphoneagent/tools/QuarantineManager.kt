@@ -25,7 +25,11 @@ class QuarantineManager(
         val originalPath: String,
         val quarantinePath: String,
         val sha256: String,
-        val timestampEpochMs: Long
+        val timestampEpochMs: Long,
+        /** Step 4: file size at quarantine time (0 in old manifests). */
+        val sizeBytes: Long = 0L,
+        /** Step 4: duplicate-group SHA-256 this file belonged to. */
+        val groupSha256: String? = null
     )
 
     fun quarantineDir(transactionId: String): File =
@@ -40,7 +44,7 @@ class QuarantineManager(
      * manifest. Fails without touching anything when the source does
      * not exist or is not a regular file.
      */
-    fun quarantine(source: File, transactionId: String): Result<QuarantineEntry> {
+    fun quarantine(source: File, transactionId: String, groupSha256: String? = null): Result<QuarantineEntry> {
         if (!source.exists()) {
             return Result.failure(IllegalArgumentException("source does not exist: ${source.path}"))
         }
@@ -77,7 +81,9 @@ class QuarantineManager(
             originalPath = source.absolutePath,
             quarantinePath = destination.absolutePath,
             sha256 = hashBefore,
-            timestampEpochMs = clock()
+            timestampEpochMs = clock(),
+            sizeBytes = destination.length(),
+            groupSha256 = groupSha256
         )
         val entries = readManifest(transactionId).toMutableList()
         entries += entry
@@ -101,6 +107,34 @@ class QuarantineManager(
                 status = OpStatus.FAILED,
                 message = "no quarantine manifest found for transaction $transactionId"
             )
+        }
+        // Pre-check every entry before restoring any: if a destination
+        // is occupied (or a copy is missing/corrupt), refuse the whole
+        // rollback and restore nothing.
+        for (entry in entries) {
+            val quarantined = File(entry.quarantinePath)
+            val original = File(entry.originalPath)
+            if (!quarantined.exists()) {
+                return OpResult(
+                    operation = marker,
+                    status = OpStatus.FAILED,
+                    message = "quarantine copy missing, cannot restore: ${entry.quarantinePath}"
+                )
+            }
+            if (Hashing.sha256File(quarantined) != entry.sha256) {
+                return OpResult(
+                    operation = marker,
+                    status = OpStatus.FAILED,
+                    message = "hash mismatch in quarantine copy, refusing to restore: ${entry.quarantinePath}"
+                )
+            }
+            if (original.exists()) {
+                return OpResult(
+                    operation = marker,
+                    status = OpStatus.FAILED,
+                    message = "original path is occupied again, refusing to overwrite: ${entry.originalPath}"
+                )
+            }
         }
         for (entry in entries) {
             val quarantined = File(entry.quarantinePath)
@@ -182,6 +216,10 @@ class QuarantineManager(
                 append("      \"originalPath\": ").append(jsonString(entry.originalPath)).append(",\n")
                 append("      \"quarantinePath\": ").append(jsonString(entry.quarantinePath)).append(",\n")
                 append("      \"sha256\": ").append(jsonString(entry.sha256)).append(",\n")
+                append("      \"sizeBytes\": ").append(entry.sizeBytes).append(",\n")
+                if (entry.groupSha256 != null) {
+                    append("      \"groupSha256\": ").append(jsonString(entry.groupSha256)).append(",\n")
+                }
                 append("      \"timestampEpochMs\": ").append(entry.timestampEpochMs).append("\n")
                 append("    }").append(if (index < entries.lastIndex) "," else "").append("\n")
             }
@@ -214,7 +252,11 @@ class QuarantineManager(
             val sha = extractStringField(obj, "sha256")
             val timestamp = extractLongField(obj, "timestampEpochMs")
             if (original != null && quarantine != null && sha != null && timestamp != null) {
-                entries += QuarantineEntry(transactionId, original, quarantine, sha, timestamp)
+                entries += QuarantineEntry(
+                    transactionId, original, quarantine, sha, timestamp,
+                    sizeBytes = extractLongField(obj, "sizeBytes") ?: 0L,
+                    groupSha256 = extractStringField(obj, "groupSha256")
+                )
             }
             cursor = objectEnd + 1
         }
