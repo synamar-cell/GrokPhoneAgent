@@ -69,7 +69,9 @@ data class AppEntry(
     val versionName: String? = null,
     val isSystem: Boolean = false,
     val apkPath: String? = null,
-    val sizeBytes: Long? = null
+    val sizeBytes: Long? = null,
+    /** Null when genuinely unavailable (needs usage-access permission). */
+    val lastUsedEpochMs: Long? = null
 )
 
 /**
@@ -92,6 +94,8 @@ data class Operation(
     val uiX: Int? = null,
     val uiY: Int? = null,
     val uiText: String? = null,
+    /** Accessibility view id of the target node, from the snapshot. */
+    val uiNodeId: String? = null,
     val scrollDirection: String? = null
 )
 
@@ -154,6 +158,8 @@ data class ScreenSnapshot(
     val id: String,
     val capturedAtEpochMs: Long,
     val packageName: String? = null,
+    /** Best-effort activity class name; null when unknown, never guessed. */
+    val activityName: String? = null,
     val root: UiNode? = null
 )
 

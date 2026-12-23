@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GrokPhoneAgent</string>
+    <string name="accessibility_service_description">Lets GrokPhoneAgent read the current screen (package, activity, UI nodes) and perform approved tap/type actions. It never acts without a fresh screen snapshot and your approval.</string>
+</resources>

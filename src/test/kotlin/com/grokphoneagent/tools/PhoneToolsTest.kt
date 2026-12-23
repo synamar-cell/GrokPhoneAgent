@@ -288,6 +288,75 @@ fun main() {
         }
     }
 
+    test("Step 2: stale snapshot and disabled service reject UI actions") {
+        val tap = Operation(OpType.UI_TAP, uiX = 10, uiY = 20)
+        checkEquals(
+            "AccessibilityService not enabled",
+            UiActionGuard.validate(false, "snap-1", "snap-1", tap),
+            "disabled service refused even with fresh snapshot"
+        )
+        val stale = UiActionGuard.validate(true, "snap-2", "snap-1", tap)
+        check(stale != null && stale.contains("stale"), "stale snapshot refused: $stale")
+        check(
+            UiActionGuard.validate(true, null, "snap-1", tap)?.contains("stale") == true,
+            "no snapshot captured yet refused"
+        )
+        checkEquals(
+            null,
+            UiActionGuard.validate(true, "snap-1", "snap-1", tap),
+            "fresh snapshot + enabled service may proceed"
+        )
+        val scroll = UiActionGuard.validate(true, "snap-1", "snap-1", Operation(OpType.UI_SCROLL))
+        check(scroll != null && scroll.contains("UI_TAP or UI_TYPE"), "UI_SCROLL not in Step 2: $scroll")
+        val before = ScreenSnapshot(
+            id = "snap-1", capturedAtEpochMs = 1L, packageName = "com.example",
+            root = UiNode(text = "Hello", bounds = "0,0,100,50", clickable = true)
+        )
+        val same = before.copy(id = "snap-2", capturedAtEpochMs = 2L)
+        val changed = before.copy(
+            id = "snap-3",
+            root = UiNode(text = "World", bounds = "0,0,100,50", clickable = true)
+        )
+        check(!UiActionGuard.screenChanged(before, same), "identical screen is not a change")
+        check(UiActionGuard.screenChanged(before, changed), "different text is a change")
+    }
+
+    test("Step 2: permission-missing reads return null, never partial data") {
+        val sample = listOf(
+            AppEntry(packageName = "com.example.user", label = "User", isSystem = false),
+            AppEntry(packageName = "com.example.system", label = "System", isSystem = true)
+        )
+        checkEquals(
+            null,
+            PermissionGuards.appsOrNull(visibilityEffective = false, includeSystem = true) { sample },
+            "no package visibility -> null, not a partial list"
+        )
+        checkEquals(
+            2,
+            PermissionGuards.appsOrNull(visibilityEffective = true, includeSystem = true) { sample }?.size,
+            "visibility effective -> full list"
+        )
+        checkEquals(
+            listOf("com.example.user"),
+            PermissionGuards.appsOrNull(visibilityEffective = true, includeSystem = false) { sample }
+                ?.map { it.packageName },
+            "includeSystem=false filters system apps"
+        )
+        checkEquals(
+            null,
+            PermissionGuards.screenOrNull(serviceEnabled = false) {
+                ScreenSnapshot(id = "x", capturedAtEpochMs = 1L)
+            },
+            "service disabled -> null screen, never fabricated"
+        )
+        check(
+            PermissionGuards.screenOrNull(serviceEnabled = true) {
+                ScreenSnapshot(id = "x", capturedAtEpochMs = 1L)
+            } != null,
+            "service enabled -> captured snapshot"
+        )
+    }
+
     println("----")
     println("$passed passed, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)
