@@ -4,7 +4,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Phone Tools v1 unit tests. Plain Kotlin runner (no JUnit/Android
+ * Phone Tools unit tests (v1 + Step 2 + Step 3 duplicate finder). Plain Kotlin runner (no JUnit/Android
  * dependency) so they compile and run with kotlinc alone:
  *
  *   kotlinc (the three Phone Tools sources plus this test file) \
@@ -355,6 +355,178 @@ fun main() {
             } != null,
             "service enabled -> captured snapshot"
         )
+    }
+
+    test("Step 3: only size collisions are hashed") {
+        val f = Fixture()
+        try {
+            val dupA = f.file("Download/dup-a.bin", "x".repeat(100))
+            val dupB = f.file("Documents/dup-b.bin", "x".repeat(100))
+            val unique = f.file("Download/unique.bin", "y".repeat(150))
+            val hashedPaths = mutableListOf<String>()
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10,
+                hasher = { file -> hashedPaths += file.absolutePath; Hashing.sha256File(file) }
+            )
+            checkEquals(
+                listOf(dupA.absolutePath, dupB.absolutePath).sorted(),
+                hashedPaths.sorted(),
+                "only the two size-colliding files hashed"
+            )
+            check(!hashedPaths.contains(unique.absolutePath), "unique-size file never hashed")
+            checkEquals(2, result.hashedCount, "hashedCount")
+            checkEquals(1, result.exactGroups.size, "one exact group")
+            val group = result.exactGroups.single()
+            checkEquals(100L, group.sizeBytes, "group size")
+            checkEquals(100L, group.reclaimableBytes, "reclaimable = size x (count - 1)")
+            checkEquals(Hashing.sha256File(dupA).take(12), group.shortHash, "short hash")
+            check(!result.cancelled, "not cancelled")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 3: keep-oldest selection with deterministic tie-break") {
+        val older = DuplicateFinder.ScannedFile("/storage/Download/old.bin", 100, 1_000)
+        val newer = DuplicateFinder.ScannedFile("/storage/Download/new.bin", 100, 2_000)
+        val newest = DuplicateFinder.ScannedFile("/storage/Documents/newest.bin", 100, 3_000)
+        val group = DuplicateFinder.ExactDuplicateGroup("a".repeat(64), 100, listOf(newest, newer, older))
+        checkEquals(older.path, group.keep.path, "oldest file is KEEP")
+        checkEquals(
+            listOf(newest.path, newer.path).sorted(),
+            group.candidates.map { it.path }.sorted(),
+            "all non-oldest files are quarantine candidates"
+        )
+        val ops = DuplicateFinder.quarantineOperations(group)
+        checkEquals(2, ops.size, "one QUARANTINE op per candidate")
+        check(ops.all { it.type == OpType.QUARANTINE }, "plan ops are QUARANTINE only")
+        check(ops.none { it.sourcePath == older.path }, "KEEP file is never planned")
+        // Tie on modified time: shortest path wins, then lexicographic.
+        val tieLong = DuplicateFinder.ScannedFile("/storage/Download/longer-name.bin", 100, 5_000)
+        val tieShortB = DuplicateFinder.ScannedFile("/storage/Download/b.bin", 100, 5_000)
+        val tieShortA = DuplicateFinder.ScannedFile("/storage/Download/a.bin", 100, 5_000)
+        checkEquals(
+            tieShortA.path,
+            DuplicateFinder.selectKeep(listOf(tieLong, tieShortB, tieShortA)).path,
+            "tie-break: shortest path, then lexicographic"
+        )
+    }
+
+    test("Step 3: same size different hash is REVIEW_REQUIRED, never exact") {
+        val f = Fixture()
+        try {
+            f.file("Download/one.bin", "a".repeat(100))
+            f.file("Download/two.bin", "b".repeat(100))
+            f.file("Documents/three.bin", "c".repeat(100))
+            // Similar names, different sizes: no hash match possible.
+            f.file("Download/video.mp4", "v".repeat(120))
+            f.file("Documents/video (1).mp4", "w".repeat(130))
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            )
+            checkEquals(0, result.exactGroups.size, "no exact groups without hash match")
+            checkEquals(0L, result.totalReclaimableBytes, "nothing reclaimable from review groups")
+            val reviewPaths = result.reviewRequiredGroups.flatMap { g -> g.files.map { it.path } }
+            checkEquals(5, reviewPaths.size, "all similar files are REVIEW_REQUIRED: $reviewPaths")
+            check(
+                result.reviewRequiredGroups.all { it.label == "REVIEW_REQUIRED" },
+                "review groups labelled REVIEW_REQUIRED"
+            )
+            check(
+                result.reviewRequiredGroups.any { it.reason.contains("different SHA-256") },
+                "same-size/different-hash reason present"
+            )
+            check(
+                result.reviewRequiredGroups.any { it.reason.contains("similar file names") },
+                "similar-name reason present"
+            )
+            checkEquals(
+                0,
+                DuplicateFinder.quarantineOperations(result.exactGroups).size,
+                "review-required files produce no quarantine operations"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 3: scan skips .grok_quarantine, Android/data and files under 1 MB") {
+        val f = Fixture()
+        try {
+            val content = "z".repeat(100)
+            val realA = f.file("Download/real-a.bin", content)
+            val realB = f.file("Documents/real-b.bin", content)
+            // Identical copies in skipped locations must not be grouped.
+            f.file("Download/.grok_quarantine/tx-1/real-a.bin", content)
+            f.file(".grok_quarantine/tx-2/real-b.bin", content)
+            f.file("Download/Android/data/com.example/real-c.bin", content)
+            // Under the size threshold.
+            f.file("Download/small-a.bin", "s".repeat(50))
+            f.file("Documents/small-b.bin", "s".repeat(50))
+            val result = DuplicateFinder.scan(
+                roots = listOf(f.root),
+                minFileSizeBytes = 60
+            )
+            checkEquals(1, result.exactGroups.size, "only the real pair groups")
+            checkEquals(
+                listOf(realA.absolutePath, realB.absolutePath).sorted(),
+                result.exactGroups.single().files.map { it.path }.sorted(),
+                "quarantine and Android/data copies excluded"
+            )
+            checkEquals(2, result.skippedSmallCount, "both small files skipped")
+            // Default threshold boundary: exactly 1,000,000 bytes is in, below is out.
+            checkEquals(1_000_000L, DuplicateFinder.MIN_FILE_SIZE_BYTES, "1 MB = 1,000,000 bytes")
+            val boundary = Fixture()
+            try {
+                java.io.RandomAccessFile(File(boundary.root, "below.bin"), "rw").use {
+                    it.setLength(DuplicateFinder.MIN_FILE_SIZE_BYTES - 1)
+                }
+                java.io.RandomAccessFile(File(boundary.root, "exact.bin"), "rw").use {
+                    it.setLength(DuplicateFinder.MIN_FILE_SIZE_BYTES)
+                }
+                java.io.RandomAccessFile(File(boundary.root, "above.bin"), "rw").use {
+                    it.setLength(DuplicateFinder.MIN_FILE_SIZE_BYTES + 1)
+                }
+                val boundaryResult = DuplicateFinder.scan(roots = listOf(boundary.root))
+                checkEquals(2, boundaryResult.eligibleCount, "exact-threshold and above are eligible")
+                checkEquals(1, boundaryResult.skippedSmallCount, "below-threshold skipped")
+                checkEquals(0, boundaryResult.hashedCount, "unique sizes not hashed")
+            } finally {
+                boundary.cleanup()
+            }
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 3: cancelled scan is marked partial; audit report has no file contents") {
+        val f = Fixture()
+        try {
+            val secret = "SECRET-CONTENT-MARKER"
+            val a = f.file("Download/a.bin", secret + "x".repeat(100))
+            f.file("Documents/b.bin", secret + "x".repeat(100))
+            val cancelled = DuplicateFinder.scan(
+                roots = listOf(f.root),
+                minFileSizeBytes = 10,
+                isCancelled = { true }
+            )
+            check(cancelled.cancelled, "cancelled scan flagged")
+            val report = DuplicateFinder.buildAuditReport(
+                DuplicateFinder.scan(roots = listOf(f.root), minFileSizeBytes = 10),
+                deviceDescription = "test device"
+            )
+            check(report.contains("EXACT GROUP 1"), "report lists exact group")
+            check(report.contains(a.absolutePath), "report lists full paths")
+            check(report.contains("KEEP (oldest)"), "report marks KEEP")
+            check(report.contains("EXECUTE DISABLED IN STEP 3"), "report states execute disabled")
+            check(!report.contains(secret), "report never contains file contents")
+            val cancelledReport = DuplicateFinder.buildAuditReport(cancelled)
+            check(cancelledReport.contains("PARTIAL"), "cancelled report warns partial")
+        } finally {
+            f.cleanup()
+        }
     }
 
     println("----")
