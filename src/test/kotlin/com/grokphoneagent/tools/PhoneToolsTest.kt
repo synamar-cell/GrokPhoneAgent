@@ -126,7 +126,14 @@ fun main() {
             check(source.exists(), "file restored to original path")
             checkEquals(originalHash, Hashing.sha256File(source), "restored hash matches")
             check(!quarantined.exists(), "quarantine copy deleted after rollback")
-            check(!manifest.exists(), "manifest removed after rollback")
+            // Step 6: folder + manifest kept, marked ROLLED_BACK, so
+            // history rebuild after reinstall still counts it.
+            check(manifest.exists(), "manifest kept after rollback (Step 6)")
+            checkEquals(
+                QuarantineManager.STATUS_ROLLED_BACK,
+                f.quarantineManager.readManifestDocument(transaction.id)?.status,
+                "manifest status ROLLED_BACK after rollback"
+            )
         } finally {
             f.cleanup()
         }
@@ -1013,6 +1020,211 @@ fun main() {
         )
         check(DuplicateFinder.isTempOrHidden(jioTemp.path), "JioSphere chromium temp detected")
         check(DuplicateFinder.isTempOrHidden(jioBare.path), "JioSphere bare temp detected")
+    }
+
+
+    // ---- Step 6: persistence / recovery ----
+
+    test("Step 6: manifest in quarantine folder survives index wipe, history rebuilt") {
+        val f = Fixture()
+        try {
+            val content = "m".repeat(120)
+            val keep = f.file("Download/keep.bin", content)
+            f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 1")
+            checkEquals(
+                DuplicateExecutor.COMPLETED,
+                executor.execute(plan, approved = true).status, "executed"
+            )
+            // Manifest format inside the folder itself.
+            val manifestFile = File(
+                File(File(f.root, ".grok_quarantine"), plan.transactionId), "manifest.json"
+            )
+            check(manifestFile.exists(), "manifest.json inside quarantine folder")
+            val text = manifestFile.readText()
+            for (field in listOf(
+                "\"transactionId\"", "\"planId\"", "\"status\"", "\"createdAt\"",
+                "\"groupHash\"", "\"keepPath\"", "\"keepHash\"", "\"candidates\"",
+                "\"originalPath\"", "\"quarantinePath\"", "\"sizeBytes\"", "\"sha256\""
+            )) {
+                check(text.contains(field), "manifest contains $field")
+            }
+            val document = f.quarantineManager.readManifestDocument(plan.transactionId)!!
+            checkEquals(plan.transactionId, document.planId, "planId == transactionId")
+            checkEquals(DuplicateExecutor.COMPLETED, document.status, "manifest status COMPLETED")
+            checkEquals(group.sha256, document.groupHash, "manifest groupHash")
+            checkEquals(keep.absolutePath, document.keepPath, "manifest keepPath")
+            checkEquals(group.sha256, document.keepHash, "manifest keepHash")
+            check(document.createdAtEpochMs > 0, "manifest createdAt present")
+
+            // Simulate uninstall: app-private index/audit wiped.
+            File(f.root, "transactions.tsv").delete()
+            File(f.root, "audit.log").delete()
+            val rebuilt = step4Executor(f)
+            val history = rebuilt.history()
+            checkEquals(1, history.size, "history rebuilt from manifest after cache wipe")
+            checkEquals(plan.transactionId, history.single().id, "rebuilt id")
+            checkEquals(DuplicateExecutor.COMPLETED, history.single().status, "rebuilt status")
+            val summary = rebuilt.historySummary()
+            checkEquals(1, summary.completedCount, "summary completed after wipe")
+            checkEquals(0, summary.orphanedCount, "no orphans")
+            checkEquals(1, summary.candidatesInQuarantine, "candidate counted after wipe")
+            checkEquals(120L, summary.bytesInQuarantine, "bytes counted after wipe, not 0")
+            check(summary.oldestTransactionEpochMs != null, "oldest date after wipe")
+            // Rollback still works from the rebuilt manifest alone.
+            check(rebuilt.canRollback(history.single()), "rebuilt transaction rollback-able")
+            checkEquals(
+                DuplicateExecutor.ROLLED_BACK,
+                rebuilt.rollback(plan.transactionId).status, "rollback after reinstall"
+            )
+            // And ROLLED_BACK itself survives another wipe.
+            File(f.root, "transactions.tsv").delete()
+            val afterRollback = step4Executor(f).historySummary()
+            checkEquals(0, afterRollback.completedCount, "completed 0 after rollback+wipe")
+            checkEquals(1, afterRollback.rolledBackCount, "rolled back counted after wipe")
+            checkEquals(0, afterRollback.candidatesInQuarantine, "no candidates after rollback")
+            checkEquals(0L, afterRollback.bytesInQuarantine, "no bytes after rollback")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 6: orphan folder without manifest counted, never deleted or auto-rolled back") {
+        val f = Fixture()
+        try {
+            // Existing pre-Step-6 style folder: files, no manifest.
+            val orphanDir = File(
+                File(f.root, ".grok_quarantine"), "2752dc8b-cc4c-46ab-a4d1-000000000000"
+            )
+            orphanDir.mkdirs()
+            File(orphanDir, "duplicate.bin").writeText("o".repeat(500))
+            val executor = step4Executor(f)
+            val summary = executor.historySummary()
+            checkEquals(0, summary.completedCount, "orphan is not completed")
+            checkEquals(1, summary.orphanedCount, "orphan counted, summary not all zero")
+            checkEquals(1, summary.candidatesInQuarantine, "orphan file counted")
+            checkEquals(500L, summary.bytesInQuarantine, "orphan bytes counted, not 0")
+            check(summary.oldestTransactionEpochMs != null, "orphan oldest from modified time")
+            check(executor.history().isEmpty(), "orphan not invented as a transaction")
+            val orphans = executor.orphanedFolders()
+            checkEquals(1, orphans.size, "one orphan listed")
+            checkEquals(
+                "2752dc8b-cc4c-46ab-a4d1-000000000000",
+                orphans.single().transactionId, "orphan id listed"
+            )
+            checkEquals(1, orphans.single().files.size, "orphan files listed")
+            // No auto-rollback, no guessed restore, nothing deleted.
+            val report = executor.rollback(orphans.single().transactionId)
+            checkEquals(DuplicateExecutor.FAILED, report.status, "orphan rollback refused")
+            check(report.message.contains("ORPHANED"), "orphan refusal honest: ${report.message}")
+            check(File(orphanDir, "duplicate.bin").exists(), "orphan file untouched")
+            check(orphanDir.exists(), "orphan folder not deleted")
+            // Summary scan itself is read-only.
+            executor.historySummary(); executor.orphanedFolders()
+            check(File(orphanDir, "duplicate.bin").exists(), "scan never deletes orphan")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 6: legacy manifest folder rebuilt as COMPLETED and rollback-able") {
+        val f = Fixture()
+        try {
+            val content = "L".repeat(80)
+            val original = File(f.root, "Documents/legacy-copy.bin")
+            val txId = "11111111-2222-3333-4444-555555555555"
+            val dir = File(File(f.root, ".grok_quarantine"), txId)
+            dir.mkdirs()
+            val quarantined = File(dir, "legacy-copy.bin")
+            quarantined.writeText(content)
+            val hash = Hashing.sha256File(quarantined)
+            File(dir, "manifest.json").writeText(
+                "{\n  \"transactionId\": \"$txId\",\n  \"entries\": [\n" +
+                    "    {\"originalPath\": \"${original.absolutePath}\", " +
+                    "\"quarantinePath\": \"${quarantined.absolutePath}\", " +
+                    "\"sha256\": \"$hash\", \"sizeBytes\": 80, " +
+                    "\"timestampEpochMs\": 1700000000000}\n  ]\n}\n"
+            )
+            val executor = step4Executor(f)
+            val summary = executor.historySummary()
+            checkEquals(1, summary.completedCount, "legacy manifest rebuilt COMPLETED")
+            checkEquals(0, summary.orphanedCount, "legacy manifest is not orphan")
+            checkEquals(80L, summary.bytesInQuarantine, "legacy bytes counted")
+            checkEquals(1700000000000L, summary.oldestTransactionEpochMs, "legacy oldest")
+            val record = executor.history().single()
+            check(executor.canRollback(record), "legacy transaction rollback-able")
+            checkEquals(
+                DuplicateExecutor.ROLLED_BACK, executor.rollback(txId).status,
+                "legacy rollback works"
+            )
+            check(original.exists(), "legacy file restored to original path")
+            checkEquals(
+                QuarantineManager.STATUS_ROLLED_BACK,
+                f.quarantineManager.readManifestDocument(txId)?.status,
+                "legacy manifest upgraded to ROLLED_BACK status"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 6: mismatched planId/transactionId/folder rejected, moves nothing") {
+        val f = Fixture()
+        try {
+            val folderId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            val dir = File(File(f.root, ".grok_quarantine"), folderId)
+            dir.mkdirs()
+            File(dir, "stuck.bin").writeText("z".repeat(64))
+            File(dir, "manifest.json").writeText(
+                "{\"transactionId\": \"different-tx\", \"planId\": \"different-plan\", " +
+                    "\"status\": \"COMPLETED\", \"createdAt\": 1700000000000, " +
+                    "\"candidates\": []}"
+            )
+            val executor = step4Executor(f)
+            checkEquals(1, executor.historySummary().orphanedCount, "mismatch counted orphaned")
+            check(executor.history().isEmpty(), "mismatched manifest not trusted as history")
+            val report = executor.rollback(folderId)
+            checkEquals(DuplicateExecutor.FAILED, report.status, "mismatch rollback refused")
+            check(File(dir, "stuck.bin").exists(), "mismatch file untouched")
+            // Quarantining into a mismatched folder also refuses first.
+            val source = f.file("Download/new.bin", "n".repeat(64))
+            val result = f.quarantineManager.quarantine(source, folderId)
+            check(result.isFailure, "quarantine into mismatched folder rejected")
+            check(source.exists(), "rejected quarantine moved nothing")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 6: REVIEW_REQUIRED no EXECUTE and permanent delete still disabled") {
+        val f = Fixture()
+        try {
+            val a = f.file("Download/report-a.bin", "a".repeat(100))
+            val b = f.file("Documents/report-b.bin", "b".repeat(100))
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            )
+            check(result.reviewRequiredGroups.isNotEmpty(), "review group present")
+            checkEquals(
+                0, DuplicateFinder.quarantineOperations(result.exactGroups).size,
+                "REVIEW_REQUIRED has no quarantine operations"
+            )
+            val delete = f.quarantineManager.deletePermanent(a)
+            checkEquals(OpStatus.FAILED, delete.status, "permanent delete disabled")
+            checkEquals(
+                QuarantineManager.DELETE_PERMANENT_MESSAGE, delete.message,
+                "permanent delete message"
+            )
+            check(a.exists() && b.exists(), "nothing moved or deleted")
+        } finally {
+            f.cleanup()
+        }
     }
 
     println("----")

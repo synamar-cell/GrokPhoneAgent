@@ -97,7 +97,11 @@ class PlanManager(
         // equal it — one id for plan, transaction and quarantine
         // folder, so the dialog destination always matches history.
         transactionId: String = planId,
-        groupSha256: String? = null
+        groupSha256: String? = null,
+        // Step 6: recorded in the quarantine manifest so history
+        // rebuilds from shared storage after reinstall.
+        keepPath: String? = null,
+        keepHash: String? = null
     ): Transaction {
         val startedAt = clock()
         if (transactionId != planId) {
@@ -156,12 +160,24 @@ class PlanManager(
                     )
                     continue
                 }
-                val result = executeOperation(op, transactionId, groupSha256)
+                val result = executeOperation(op, transactionId, groupSha256, keepPath, keepHash)
                 results += result
                 if (result.status == OpStatus.FAILED) failed = true
             }
         }
 
+        // Step 6: manifest status reflects execution outcome
+        // (DuplicateExecutor overwrites after VERIFY checks).
+        if (plan.operations.any { it.type == OpType.QUARANTINE } &&
+            results.any { it.status == OpStatus.SUCCESS }
+        ) {
+            quarantineManager.updateManifestStatus(
+                transactionId,
+                if (failed) QuarantineManager.STATUS_FAILED
+                else QuarantineManager.STATUS_COMPLETED,
+                keepPath = keepPath, keepHash = keepHash, groupHash = groupSha256
+            )
+        }
         val anySuccess = results.any { it.status == OpStatus.SUCCESS }
         val status = when {
             !failed -> TransactionStatus.COMPLETED
@@ -181,7 +197,13 @@ class PlanManager(
         )
     }
 
-    private fun executeOperation(op: Operation, transactionId: String, groupSha256: String? = null): OpResult {
+    private fun executeOperation(
+        op: Operation,
+        transactionId: String,
+        groupSha256: String? = null,
+        keepPath: String? = null,
+        keepHash: String? = null
+    ): OpResult {
         return when (op.type) {
             OpType.DELETE_PERMANENT -> OpResult(
                 operation = op,
@@ -201,19 +223,25 @@ class PlanManager(
                 message = "UI actions must go through executeUiAction with a fresh snapshotId, not a plan",
                 timestampEpochMs = clock()
             )
-            OpType.QUARANTINE -> executeQuarantine(op, transactionId, groupSha256)
+            OpType.QUARANTINE -> executeQuarantine(op, transactionId, groupSha256, keepPath, keepHash)
             OpType.MOVE -> executeMoveOrCopy(op, move = true)
             OpType.COPY -> executeMoveOrCopy(op, move = false)
         }
     }
 
-    private fun executeQuarantine(op: Operation, transactionId: String, groupSha256: String? = null): OpResult {
+    private fun executeQuarantine(
+        op: Operation,
+        transactionId: String,
+        groupSha256: String? = null,
+        keepPath: String? = null,
+        keepHash: String? = null
+    ): OpResult {
         val sourcePath = op.sourcePath
             ?: return failed(op, "QUARANTINE requires sourcePath")
         val source = File(sourcePath)
         if (!source.exists()) return failed(op, "source does not exist: $sourcePath")
         val hashBefore = if (source.isFile) Hashing.sha256File(source) else null
-        val result = quarantineManager.quarantine(source, transactionId, groupSha256)
+        val result = quarantineManager.quarantine(source, transactionId, groupSha256, keepPath, keepHash)
         return result.fold(
             onSuccess = { entry ->
                 OpResult(

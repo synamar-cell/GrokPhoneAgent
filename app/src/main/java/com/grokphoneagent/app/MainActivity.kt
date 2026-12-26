@@ -338,7 +338,7 @@ class MainActivity : Activity() {
                 "reclaimable if keep 1 per group: ${formatBytes(result.totalReclaimableBytes)} " +
                 "(${result.totalReclaimableBytes} bytes)."
         )
-        text.appendLine("Step 5: EXECUTE enabled for ONE exact group at a time (approval + re-hash). ALL GROUPS plan is plan-only. REVIEW_REQUIRED never executes.")
+        text.appendLine("Step 6: EXECUTE enabled for ONE exact group at a time (approval + re-hash). ALL GROUPS plan is plan-only. REVIEW_REQUIRED never executes.")
         text.appendLine()
 
         val maxGroupsShown = 50
@@ -510,19 +510,26 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /** Persisted history with ROLLBACK per completed transaction. */
+    /**
+     * Step 6: history rebuilt from `.grok_quarantine/<id>/manifest.json`
+     * (shared storage), so it survives uninstall/reinstall. Orphan
+     * folders are listed for inspection only — never auto-deleted,
+     * never auto-rolled back, no guessed restore path.
+     */
     private fun showTransactionHistory() {
         Thread {
             val executor = AndroidPhoneTools.duplicateExecutor(this)
             val history = executor.history()
+            val orphans = executor.orphanedFolders()
             val summary = executor.historySummary()
             val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
             val text = StringBuilder()
-            // Step 5 summary header (always shown, honest when empty).
+            // Step 6 summary header (rebuilt; existing folders never 0).
             text.appendLine("TRANSACTION HISTORY SUMMARY")
             text.appendLine("COMPLETED transactions: ${summary.completedCount}")
             text.appendLine("ROLLED_BACK transactions: ${summary.rolledBackCount}")
-            text.appendLine("Candidates in quarantine: ${summary.candidatesInQuarantine}")
+            text.appendLine("ORPHANED folders (no manifest, status unknown): ${summary.orphanedCount}")
+            text.appendLine("Candidates/files in quarantine: ${summary.candidatesInQuarantine}")
             text.appendLine(
                 "Bytes in quarantine: ${summary.bytesInQuarantine} " +
                     "(${formatBytes(summary.bytesInQuarantine)})"
@@ -534,9 +541,9 @@ class MainActivity : Activity() {
                     } ?: "none")
             )
             text.appendLine()
-            if (history.isEmpty()) {
+            if (history.isEmpty() && orphans.isEmpty()) {
                 text.appendLine("No duplicate transactions yet.")
-            } else {
+            } else if (history.isNotEmpty()) {
                 text.appendLine("Transaction history (newest first):")
                 history.forEach { record ->
                     text.appendLine()
@@ -555,25 +562,90 @@ class MainActivity : Activity() {
                     if (record.message != null) text.appendLine(record.message)
                 }
             }
+            if (orphans.isNotEmpty()) {
+                text.appendLine()
+                text.appendLine(
+                    "ORPHANED / RECOVERABLE folders (no valid manifest — " +
+                        "never auto-deleted, never auto-rolled back):"
+                )
+                orphans.forEach { orphan ->
+                    text.appendLine()
+                    text.appendLine("ORPHANED ID: ${orphan.transactionId}")
+                    text.appendLine("Folder: ${orphan.dir.absolutePath}")
+                    text.appendLine(
+                        "Files: ${orphan.files.size}, bytes: ${orphan.bytesInQuarantine} " +
+                            "(${formatBytes(orphan.bytesInQuarantine)}), status: unknown"
+                    )
+                    text.appendLine(
+                        "Oldest (folder/file modified): " +
+                            (orphan.oldestEpochMs?.let { dateFormat.format(Date(it)) } ?: "unknown")
+                    )
+                    text.appendLine("Reason: ${orphan.orphanReason}")
+                    orphan.files.forEach { file ->
+                        text.appendLine("  ${formatBytes(file.length())}  ${file.absolutePath}")
+                    }
+                }
+            }
             val rollbackable = history.filter { executor.canRollback(it) }
             runOnUiThread {
                 output.text = text.toString()
-                if (rollbackable.isNotEmpty()) {
-                    val labels = rollbackable.map { record ->
-                        "ROLLBACK ${record.id.take(8)}… ${record.status}, " +
-                            "${record.items} item(s), ${formatBytes(record.bytes)}, " +
-                            dateFormat.format(Date(record.timeEpochMs))
-                    }.toTypedArray()
+                if (rollbackable.isNotEmpty() || orphans.isNotEmpty()) {
+                    val labels = (
+                        rollbackable.map { record ->
+                            "ROLLBACK ${record.id.take(8)}… ${record.status}, " +
+                                "${record.items} item(s), ${formatBytes(record.bytes)}, " +
+                                dateFormat.format(Date(record.timeEpochMs))
+                        } + orphans.map { orphan ->
+                            "VIEW ORPHAN ${orphan.transactionId.take(8)}… " +
+                                "${orphan.files.size} file(s), " +
+                                formatBytes(orphan.bytesInQuarantine) +
+                                " (no manifest — inspect only)"
+                        }
+                        ).toTypedArray()
                     AlertDialog.Builder(this)
-                        .setTitle("Rollback a transaction?")
+                        .setTitle("Rollback a transaction, or view an orphan?")
                         .setItems(labels) { _, which ->
-                            confirmRollback(executor, rollbackable[which].id)
+                            if (which < rollbackable.size) {
+                                confirmRollback(executor, rollbackable[which].id)
+                            } else {
+                                showOrphanDetail(orphans[which - rollbackable.size])
+                            }
                         }
                         .setNegativeButton("Cancel", null)
                         .show()
                 }
             }
         }.start()
+    }
+
+    /** Orphan inspection only: files shown, NO restore/delete action. */
+    private fun showOrphanDetail(
+        orphan: com.grokphoneagent.tools.QuarantineManager.QuarantineFolder
+    ) {
+        val message = StringBuilder()
+        message.appendLine("ORPHANED / RECOVERABLE — status unknown")
+        message.appendLine("ID: ${orphan.transactionId}")
+        message.appendLine("Folder: ${orphan.dir.absolutePath}")
+        message.appendLine("Reason: ${orphan.orphanReason}")
+        message.appendLine(
+            "Files: ${orphan.files.size}, bytes: ${orphan.bytesInQuarantine} " +
+                "(${formatBytes(orphan.bytesInQuarantine)})"
+        )
+        orphan.files.forEach { file ->
+            message.appendLine("  ${formatBytes(file.length())}  ${file.absolutePath}")
+        }
+        message.appendLine()
+        message.appendLine(
+            "Without manifest.json the original paths are unknown, so " +
+                "no automatic restore is offered and no restore path is " +
+                "guessed. Nothing here is auto-deleted or auto-rolled back. " +
+                "Files stay exactly where they are."
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Orphaned quarantine folder")
+            .setMessage(message.toString())
+            .setPositiveButton("Close", null)
+            .show()
     }
 
     private fun confirmRollback(executor: DuplicateExecutor, transactionId: String) {

@@ -25,8 +25,13 @@ import java.util.UUID
  *    manifest.json. KEEP is never moved. DELETE_PERMANENT and
  *    UNINSTALL do not exist here.
  *  - After moving, every check is verified and reported true/false.
- *  - Every step is audit-logged and the transaction is persisted so
- *    history + rollback survive an app restart.
+ *  - Every step is audit-logged. Step 6: the manifest inside each
+ *    quarantine folder (shared storage) is the source of truth;
+ *    the app-private transaction store is cache only. History is
+ *    rebuilt by scanning `.grok_quarantine/<id>/manifest.json`, so it
+ *    survives uninstall/reinstall. Folders without a valid
+ *    manifest are ORPHANED/RECOVERABLE — listed, never
+ *    auto-deleted, never auto-rolled back, no guessed restore.
  */
 class DuplicateExecutor(
     private val quarantineManager: QuarantineManager,
@@ -176,7 +181,9 @@ class DuplicateExecutor(
             planId = duplicatePlan.plan.id,
             approvalToken = duplicatePlan.plan.approvalToken,
             transactionId = txId,
-            groupSha256 = group.sha256
+            groupSha256 = group.sha256,
+            keepPath = group.keep.path,
+            keepHash = group.sha256
         )
         val moved = transaction.results
             .filter { it.status == OpStatus.SUCCESS }
@@ -207,6 +214,16 @@ class DuplicateExecutor(
             else -> "execution ${transaction.status}: ${transaction.message ?: ""} " +
                 "moved=${moved.size}; verify checks passed=$checksPassed. " +
                 "Already-moved files stay in quarantine; rollback is available."
+        }
+        // Step 6: final status lives in the shared-storage manifest.
+        if (moved.isNotEmpty()) {
+            quarantineManager.updateManifestStatus(
+                txId,
+                if (status == COMPLETED) QuarantineManager.STATUS_COMPLETED
+                else QuarantineManager.STATUS_FAILED,
+                keepPath = group.keep.path, keepHash = group.sha256,
+                groupHash = group.sha256
+            )
         }
         store.save(
             TransactionRecord(
@@ -301,7 +318,55 @@ class DuplicateExecutor(
         return checks
     }
 
-    fun history(): List<TransactionRecord> = store.load().sortedByDescending { it.timeEpochMs }
+    /**
+     * Step 6: history rebuilt from shared storage. Manifest folders
+     * are the source of truth (survive uninstall); the app-private
+     * store only adds cache records with no folder (e.g. ABORTED
+     * before any move). A legacy manifest with files still in
+     * quarantine counts COMPLETED — rollback would have emptied it.
+     * Orphan folders are NOT in this list; see [orphanedFolders].
+     */
+    fun history(): List<TransactionRecord> {
+        val byId = LinkedHashMap<String, TransactionRecord>()
+        for (record in store.load()) byId[record.id] = record
+        for (folder in quarantineManager.scanQuarantine()) {
+            val manifest = folder.manifest ?: continue
+            val cached = byId[folder.transactionId]
+            val status = manifest.status
+                ?: if (folder.files.isNotEmpty()) COMPLETED else ROLLED_BACK
+            byId[folder.transactionId] = TransactionRecord(
+                id = folder.transactionId,
+                timeEpochMs = manifest.createdAtEpochMs.takeIf { it > 0 }
+                    ?: cached?.timeEpochMs ?: folder.oldestEpochMs ?: 0L,
+                groupSha256 = manifest.groupHash ?: cached?.groupSha256 ?: "",
+                items = manifest.candidates.size,
+                bytes = manifest.candidates.sumOf { it.sizeBytes },
+                status = status,
+                keepPath = manifest.keepPath ?: cached?.keepPath ?: "",
+                candidatePaths = manifest.candidates.map { it.originalPath },
+                quarantineDir = folder.dir.absolutePath,
+                message = cached?.message
+                    ?: if (manifest.legacy) {
+                        "rebuilt from pre-Step-6 manifest in quarantine folder"
+                    } else {
+                        "rebuilt from manifest in quarantine folder"
+                    }
+            )
+        }
+        return byId.values.sortedByDescending { it.timeEpochMs }
+    }
+
+    /**
+     * ORPHANED/RECOVERABLE folders: no manifest, or manifest ids do
+     * not match the folder. Status unknown; never auto-deleted,
+     * never auto-rolled back, no automatic restore path.
+     */
+    fun orphanedFolders(): List<QuarantineManager.QuarantineFolder> =
+        quarantineManager.scanQuarantine().filter { it.orphaned }
+
+    /** Files inside one orphan folder, for manual inspection only. */
+    fun orphanDetail(transactionId: String): QuarantineManager.QuarantineFolder? =
+        orphanedFolders().firstOrNull { it.transactionId == transactionId }
 
     /**
      * Step 5 history summary header. Candidates/bytes in quarantine
@@ -314,33 +379,42 @@ class DuplicateExecutor(
     data class HistorySummary(
         val completedCount: Int,
         val rolledBackCount: Int,
+        /** Step 6: folders without a valid manifest. */
+        val orphanedCount: Int,
+        /** Candidate/files actually present in quarantine folders. */
         val candidatesInQuarantine: Int,
         val bytesInQuarantine: Long,
-        /** Null when history is empty — shown honestly as none. */
+        /** Null when nothing exists — shown honestly as none. */
         val oldestTransactionEpochMs: Long?
     )
 
+    /**
+     * Step 6 summary from the rebuilt history + orphan scan, so
+     * after reinstall existing quarantine folders never show 0.
+     * Files/bytes are counted from actual folder contents
+     * (manifest.json excluded); ROLLED_BACK folders contribute 0.
+     */
     fun historySummary(): HistorySummary {
-        val records = store.load()
+        val records = history()
+        val folders = quarantineManager.scanQuarantine()
         var candidates = 0
         var bytes = 0L
-        for (record in records) {
-            if (record.status == ROLLED_BACK || record.status == ABORTED) continue
-            val entries = quarantineManagerFor(record).readManifest(record.id)
-            if (entries.isNotEmpty()) {
-                candidates += entries.size
-                bytes += entries.sumOf { it.sizeBytes }
-            } else if (record.status == COMPLETED) {
-                candidates += record.items
-                bytes += record.bytes
-            }
+        for (folder in folders) {
+            val status = folder.manifest?.status
+            if (status == ROLLED_BACK) continue
+            candidates += folder.files.size
+            bytes += folder.bytesInQuarantine
         }
+        val oldest = (records.map { it.timeEpochMs } +
+            folders.mapNotNull { it.oldestEpochMs })
+            .filter { it > 0 }.minOrNull()
         return HistorySummary(
             completedCount = records.count { it.status == COMPLETED },
             rolledBackCount = records.count { it.status == ROLLED_BACK },
+            orphanedCount = folders.count { it.orphaned },
             candidatesInQuarantine = candidates,
             bytesInQuarantine = bytes,
-            oldestTransactionEpochMs = records.minOfOrNull { it.timeEpochMs }
+            oldestTransactionEpochMs = oldest
         )
     }
 
@@ -364,9 +438,12 @@ class DuplicateExecutor(
 
     /** True when this record has quarantined files that can roll back. */
     fun canRollback(record: TransactionRecord): Boolean {
-        if (record.status != COMPLETED && record.status != FAILED) return false
+        if (record.status != COMPLETED && record.status != FAILED &&
+            record.status != QuarantineManager.STATUS_IN_PROGRESS
+        ) return false
         val manager = quarantineManagerFor(record)
-        return manager.readManifest(record.id).isNotEmpty()
+        val document = manager.readManifestDocument(record.id) ?: return false
+        return document.idsMatchFolder(record.id) && document.candidates.isNotEmpty()
     }
 
     /**
@@ -375,7 +452,19 @@ class DuplicateExecutor(
      * verifies hashes via the manifest; audit-logs ROLLED_BACK.
      */
     fun rollback(transactionId: String): ExecutionReport {
-        val record = store.load().firstOrNull { it.id == transactionId }
+        // Orphans: no manifest, so no restore path is guessed and
+        // nothing is deleted or moved.
+        orphanDetail(transactionId)?.let { orphan ->
+            return ExecutionReport(
+                transactionId, FAILED,
+                "ORPHANED/RECOVERABLE folder ${orphan.dir.absolutePath} has " +
+                    "${orphan.orphanReason}; ${orphan.files.size} file(s), " +
+                    "${orphan.bytesInQuarantine} bytes left untouched — " +
+                    "no automatic restore without a manifest"
+            )
+        }
+        // Rebuilt history, so rollback works after reinstall too.
+        val record = history().firstOrNull { it.id == transactionId }
             ?: return ExecutionReport(transactionId, FAILED, "unknown transaction id: $transactionId")
         if (record.status == ROLLED_BACK) {
             return ExecutionReport(transactionId, FAILED, "transaction already rolled back: $transactionId")
@@ -443,10 +532,11 @@ class DuplicateExecutor(
         const val ABORTED = "ABORTED"
         const val FAILED = "FAILED"
         const val ROLLED_BACK = "ROLLED_BACK"
+        const val ORPHANED = "ORPHANED"
     }
 }
 
-/** Persisted transaction-history record (survives app restart). */
+/** Transaction-history record. Step 6: rebuilt from manifests; store is cache. */
 data class TransactionRecord(
     val id: String,
     val timeEpochMs: Long,
@@ -461,7 +551,9 @@ data class TransactionRecord(
 )
 
 /**
- * Append/update store for [TransactionRecord]s. One URL-encoded,
+ * App-private CACHE for [TransactionRecord]s — never the sole
+ * source of truth (Step 6 rebuilds from quarantine manifests).
+ * One URL-encoded,
  * tab-separated record per line, so paths with spaces or special
  * characters round-trip exactly. Internal format, not an export.
  */
