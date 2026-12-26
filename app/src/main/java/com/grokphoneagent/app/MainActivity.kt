@@ -214,6 +214,7 @@ class MainActivity : Activity() {
                     .setTitle("Approve quarantine plan?")
                     .setMessage(
                         "File: ${testFile.absolutePath}\n" +
+                            "Plan / Transaction ID: ${plan.id}\n" +
                             "Items: ${plan.totalItems}\n" +
                             "Bytes: ${plan.totalBytes}\n" +
                             "Rollback possible: ${plan.rollbackPossible}\n" +
@@ -337,7 +338,7 @@ class MainActivity : Activity() {
                 "reclaimable if keep 1 per group: ${formatBytes(result.totalReclaimableBytes)} " +
                 "(${result.totalReclaimableBytes} bytes)."
         )
-        text.appendLine("Step 4: EXECUTE enabled for ONE exact group at a time (approval + re-hash). ALL GROUPS plan is plan-only. REVIEW_REQUIRED never executes.")
+        text.appendLine("Step 5: EXECUTE enabled for ONE exact group at a time (approval + re-hash). ALL GROUPS plan is plan-only. REVIEW_REQUIRED never executes.")
         text.appendLine()
 
         val maxGroupsShown = 50
@@ -447,6 +448,7 @@ class MainActivity : Activity() {
             }
             message.appendLine("Items (quarantine candidates): ${plan.totalItems}")
             message.appendLine("Total bytes: ${plan.totalBytes} (${formatBytes(plan.totalBytes)})")
+            message.appendLine("Plan / Transaction ID: ${duplicatePlan.transactionId}")
             message.appendLine("Quarantine destination: ${duplicatePlan.quarantineDestination}")
             message.appendLine(
                 "Risks: ${if (plan.risks.isEmpty()) "none" else plan.risks.joinToString("; ")}"
@@ -495,16 +497,15 @@ class MainActivity : Activity() {
                     text.appendLine("  ${check.name}: ${check.passed} (${check.detail})")
                 }
             }
+            // Step 5: scan is stale after EXECUTE — summary requires
+            // re-scan and stale plan buttons stay disabled.
+            val postExecute = executor.postExecuteState(report)
             text.appendLine()
-            text.appendLine(
-                "Use TRANSACTION HISTORY / ROLLBACK to restore. " +
-                    "Re-run FIND EXACT DUPLICATES to refresh the groups."
-            )
+            text.appendLine(postExecute.summaryText)
             runOnUiThread {
                 output.text = text.toString()
-                // Scan results are stale after a move/abort decision.
-                planAllButton.isEnabled = false
-                planOneButton.isEnabled = false
+                planAllButton.isEnabled = postExecute.planButtonsEnabled
+                planOneButton.isEnabled = postExecute.planButtonsEnabled
             }
         }.start()
     }
@@ -514,8 +515,25 @@ class MainActivity : Activity() {
         Thread {
             val executor = AndroidPhoneTools.duplicateExecutor(this)
             val history = executor.history()
+            val summary = executor.historySummary()
             val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
             val text = StringBuilder()
+            // Step 5 summary header (always shown, honest when empty).
+            text.appendLine("TRANSACTION HISTORY SUMMARY")
+            text.appendLine("COMPLETED transactions: ${summary.completedCount}")
+            text.appendLine("ROLLED_BACK transactions: ${summary.rolledBackCount}")
+            text.appendLine("Candidates in quarantine: ${summary.candidatesInQuarantine}")
+            text.appendLine(
+                "Bytes in quarantine: ${summary.bytesInQuarantine} " +
+                    "(${formatBytes(summary.bytesInQuarantine)})"
+            )
+            text.appendLine(
+                "Oldest transaction: " +
+                    (summary.oldestTransactionEpochMs?.let {
+                        dateFormat.format(Date(it))
+                    } ?: "none")
+            )
+            text.appendLine()
             if (history.isEmpty()) {
                 text.appendLine("No duplicate transactions yet.")
             } else {

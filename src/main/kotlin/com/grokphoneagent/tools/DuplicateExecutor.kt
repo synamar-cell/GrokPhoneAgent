@@ -72,8 +72,11 @@ class DuplicateExecutor(
         group: DuplicateFinder.ExactDuplicateGroup,
         scopeLabel: String
     ): DuplicatePlan {
+        // Step 5: ONE id — planId == transactionId == folder name.
         val transactionId = idGenerator()
-        val plan = planManager.createPlan(DuplicateFinder.quarantineOperations(group))
+        val plan = planManager.createPlan(
+            DuplicateFinder.quarantineOperations(group), planId = transactionId
+        )
         val destination = quarantineManager.quarantineDir(transactionId).absolutePath
         audit.log(
             AuditLog.PLAN_CREATED, transactionId,
@@ -100,7 +103,9 @@ class DuplicateExecutor(
         scopeLabel: String
     ): DuplicatePlan {
         val transactionId = idGenerator()
-        val plan = planManager.createPlan(DuplicateFinder.quarantineOperations(groups))
+        val plan = planManager.createPlan(
+            DuplicateFinder.quarantineOperations(groups), planId = transactionId
+        )
         val destination = quarantineManager.quarantineDir(transactionId).absolutePath
         audit.log(
             AuditLog.PLAN_CREATED, transactionId,
@@ -114,7 +119,7 @@ class DuplicateExecutor(
             groups = groups,
             scopeLabel = scopeLabel,
             executable = false,
-            blockedReason = "ALL GROUPS EXECUTE DISABLED IN STEP 4 — one group at a time",
+            blockedReason = "ALL GROUPS EXECUTE DISABLED — one group at a time",
             quarantineDestination = destination
         )
     }
@@ -297,6 +302,65 @@ class DuplicateExecutor(
     }
 
     fun history(): List<TransactionRecord> = store.load().sortedByDescending { it.timeEpochMs }
+
+    /**
+     * Step 5 history summary header. Candidates/bytes in quarantine
+     * are counted from the actual manifests of transactions that
+     * have not been rolled back (COMPLETED, or FAILED/PARTIAL with
+     * files still quarantined); a COMPLETED record whose manifest
+     * is unreadable falls back to its recorded items/bytes.
+     * ROLLED_BACK and ABORTED records contribute nothing.
+     */
+    data class HistorySummary(
+        val completedCount: Int,
+        val rolledBackCount: Int,
+        val candidatesInQuarantine: Int,
+        val bytesInQuarantine: Long,
+        /** Null when history is empty — shown honestly as none. */
+        val oldestTransactionEpochMs: Long?
+    )
+
+    fun historySummary(): HistorySummary {
+        val records = store.load()
+        var candidates = 0
+        var bytes = 0L
+        for (record in records) {
+            if (record.status == ROLLED_BACK || record.status == ABORTED) continue
+            val entries = quarantineManagerFor(record).readManifest(record.id)
+            if (entries.isNotEmpty()) {
+                candidates += entries.size
+                bytes += entries.sumOf { it.sizeBytes }
+            } else if (record.status == COMPLETED) {
+                candidates += record.items
+                bytes += record.bytes
+            }
+        }
+        return HistorySummary(
+            completedCount = records.count { it.status == COMPLETED },
+            rolledBackCount = records.count { it.status == ROLLED_BACK },
+            candidatesInQuarantine = candidates,
+            bytesInQuarantine = bytes,
+            oldestTransactionEpochMs = records.minOfOrNull { it.timeEpochMs }
+        )
+    }
+
+    /**
+     * Step 5: after EXECUTE the scan is stale. Groups remaining are
+     * unknown until a re-scan, and stale plan buttons stay disabled.
+     * The UI applies exactly this state; regression-tested.
+     */
+    data class PostExecuteState(
+        val planButtonsEnabled: Boolean,
+        val summaryText: String
+    )
+
+    fun postExecuteState(report: ExecutionReport): PostExecuteState =
+        PostExecuteState(
+            planButtonsEnabled = false,
+            summaryText = "Groups remaining: unknown — re-run FIND EXACT DUPLICATES " +
+                "(re-scan required). Stale plan buttons are disabled until re-scan. " +
+                "Use TRANSACTION HISTORY / ROLLBACK to restore."
+        )
 
     /** True when this record has quarantined files that can roll back. */
     fun canRollback(record: TransactionRecord): Boolean {

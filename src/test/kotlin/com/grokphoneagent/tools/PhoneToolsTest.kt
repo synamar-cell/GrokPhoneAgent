@@ -793,7 +793,7 @@ fun main() {
             val plan = executor.createAllGroupsPlan(groups, "all groups")
             check(!plan.executable, "all-groups plan-only")
             check(
-                plan.blockedReason?.contains("ALL GROUPS EXECUTE DISABLED IN STEP 4") == true,
+                plan.blockedReason?.contains("ALL GROUPS EXECUTE DISABLED") == true,
                 "blocked reason: ${plan.blockedReason}"
             )
             val report = executor.execute(plan, approved = true)
@@ -802,6 +802,217 @@ fun main() {
         } finally {
             f.cleanup()
         }
+    }
+
+
+    // ---- Step 5: audit fixes ----
+
+    test("Step 5: planId == transactionId == quarantine folder name") {
+        val f = Fixture()
+        try {
+            val content = "u".repeat(100)
+            f.file("Download/keep.bin", content)
+            f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            val executor = step4Executor(f)
+            val plan = executor.createGroupPlan(group, "group 1")
+            checkEquals(plan.plan.id, plan.transactionId, "planId equals transactionId")
+            check(
+                plan.quarantineDestination.endsWith(".grok_quarantine/${plan.plan.id}"),
+                "dialog destination folder is the plan id: ${plan.quarantineDestination}"
+            )
+            checkEquals(
+                Hashing.sha256Hex(plan.plan.id + plan.plan.operations.toString()),
+                plan.plan.approvalToken,
+                "approval token derives from the unified id"
+            )
+            val report = executor.execute(plan, approved = true)
+            checkEquals(DuplicateExecutor.COMPLETED, report.status, "executed")
+            checkEquals(plan.plan.id, report.transactionId, "executed transaction id equals plan id")
+            val manifest = f.quarantineManager.readManifest(plan.plan.id)
+            checkEquals(1, manifest.size, "manifest under unified id")
+            checkEquals(plan.plan.id, manifest.single().transactionId, "manifest transaction id")
+            check(
+                File(manifest.single().quarantinePath).parentFile?.name == plan.plan.id,
+                "quarantine folder name equals plan id"
+            )
+            checkEquals(plan.plan.id, executor.history().single().id, "history id equals plan id")
+            check(
+                File(f.root, "audit.log").readText().contains(plan.plan.id),
+                "audit id equals plan id"
+            )
+            // A mismatched transaction id is rejected, moving nothing.
+            val f2 = Fixture()
+            try {
+                val src = f2.file("Download/a.bin", content)
+                val pm = PlanManager(f2.quarantineManager)
+                val p2 = pm.createPlan(
+                    listOf(Operation(OpType.QUARANTINE, sourcePath = src.absolutePath))
+                )
+                val rejected = pm.executePlan(p2.id, p2.approvalToken, transactionId = "different-id")
+                checkEquals(TransactionStatus.REJECTED, rejected.status, "mismatched id rejected")
+                checkEquals(p2.id, rejected.id, "rejected transaction recorded under plan id")
+                check(src.exists(), "mismatched id moved nothing")
+                // Default executePlan uses planId as transactionId.
+                val tx = pm.executePlan(p2.id, p2.approvalToken)
+                checkEquals(p2.id, tx.id, "default transactionId is planId")
+                checkEquals(p2.id, tx.planId, "transaction planId")
+                check(
+                    tx.results.single().outputPath?.contains(".grok_quarantine/${p2.id}/") == true,
+                    "folder is plan id: ${tx.results.single().outputPath}"
+                )
+            } finally {
+                f2.cleanup()
+            }
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 5: history summary header counts, quarantine totals, oldest date") {
+        val f = Fixture()
+        try {
+            val executor = step4Executor(f)
+            val empty = executor.historySummary()
+            checkEquals(0, empty.completedCount, "empty completed")
+            checkEquals(0, empty.rolledBackCount, "empty rolled back")
+            checkEquals(0, empty.candidatesInQuarantine, "empty candidates")
+            checkEquals(0L, empty.bytesInQuarantine, "empty bytes")
+            checkEquals(null, empty.oldestTransactionEpochMs, "empty oldest is none")
+
+            val content = "s".repeat(100)
+            f.file("Download/keep1.bin", content)
+            f.file("Documents/copy1.bin", content)
+            val content2 = "w".repeat(60)
+            f.file("Download/keep2.bin", content2)
+            f.file("Documents/copy2.bin", content2)
+            val groups = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups
+            checkEquals(2, groups.size, "two groups")
+            val plans = groups.map { executor.createGroupPlan(it, "group") }
+            plans.forEach {
+                checkEquals(
+                    DuplicateExecutor.COMPLETED,
+                    executor.execute(it, approved = true).status,
+                    "executed ${it.transactionId}"
+                )
+            }
+            var summary = executor.historySummary()
+            checkEquals(2, summary.completedCount, "two completed")
+            checkEquals(0, summary.rolledBackCount, "none rolled back yet")
+            checkEquals(2, summary.candidatesInQuarantine, "two candidates quarantined")
+            checkEquals(160L, summary.bytesInQuarantine, "100 + 60 bytes in quarantine")
+            check(summary.oldestTransactionEpochMs != null, "oldest date present")
+            checkEquals(
+                executor.history().minOf { it.timeEpochMs },
+                summary.oldestTransactionEpochMs,
+                "oldest is earliest record"
+            )
+            // Roll one back: summary drops it from quarantine totals.
+            checkEquals(
+                DuplicateExecutor.ROLLED_BACK,
+                executor.rollback(plans.first().transactionId).status,
+                "rolled back one"
+            )
+            summary = executor.historySummary()
+            checkEquals(1, summary.completedCount, "one completed remains")
+            checkEquals(1, summary.rolledBackCount, "one rolled back")
+            checkEquals(1, summary.candidatesInQuarantine, "one candidate remains quarantined")
+            check(
+                summary.bytesInQuarantine == 100L || summary.bytesInQuarantine == 60L,
+                "remaining bytes match remaining group: ${summary.bytesInQuarantine}"
+            )
+            // History list remains rollback-able per transaction.
+            val remaining = executor.history().single { it.status == DuplicateExecutor.COMPLETED }
+            check(executor.canRollback(remaining), "remaining transaction rollback-able")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 5: after EXECUTE summary requires re-scan, stale plan buttons disabled") {
+        val f = Fixture()
+        try {
+            val content = "x".repeat(100)
+            f.file("Download/keep.bin", content)
+            f.file("Documents/copy.bin", content)
+            val group = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            ).exactGroups.single()
+            val executor = step4Executor(f)
+            val report = executor.execute(
+                executor.createGroupPlan(group, "group 1"), approved = true
+            )
+            checkEquals(DuplicateExecutor.COMPLETED, report.status, "executed")
+            val state = executor.postExecuteState(report)
+            check(!state.planButtonsEnabled, "stale plan buttons disabled")
+            check(
+                state.summaryText.contains("re-scan required"),
+                "summary requires re-scan: ${state.summaryText}"
+            )
+            check(
+                state.summaryText.contains("Groups remaining: unknown"),
+                "groups remaining not guessed: ${state.summaryText}"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 5: REVIEW_REQUIRED similar group has no EXECUTE path, moves nothing") {
+        val f = Fixture()
+        try {
+            // Same size, different content: similar, NOT exact.
+            val a = f.file("Download/report-a.bin", "a".repeat(100))
+            val b = f.file("Documents/report-b.bin", "b".repeat(100))
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            )
+            check(result.exactGroups.isEmpty(), "no exact groups")
+            check(result.reviewRequiredGroups.isNotEmpty(), "review group present")
+            check(
+                result.reviewRequiredGroups.all { it.label == "REVIEW_REQUIRED" },
+                "labelled REVIEW_REQUIRED"
+            )
+            checkEquals(
+                0,
+                DuplicateFinder.quarantineOperations(result.exactGroups).size,
+                "no quarantine operations for REVIEW_REQUIRED"
+            )
+            check(a.exists() && b.exists(), "nothing moved or quarantined")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 5 KEEP: e-Aadhaar PDF in /Download preferred over JioSphere temp copy") {
+        val pdf = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Download/e-Aadhaar.pdf", 200, 9_000
+        )
+        val jioTemp = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Documents/JioSphere/.org.chromium.555111", 200, 1_000
+        )
+        val jioBare = DuplicateFinder.ScannedFile(
+            "/storage/emulated/0/Documents/JioSphere/987654321", 200, 500
+        )
+        val group = DuplicateFinder.ExactDuplicateGroup(
+            "d".repeat(64), 200, listOf(jioBare, jioTemp, pdf)
+        )
+        checkEquals(pdf.path, group.keep.path, "e-Aadhaar PDF is KEEP, temp copies never KEEP")
+        check(group.executable, "executable with named KEEP")
+        check(
+            group.candidates.map { it.path }.containsAll(listOf(jioTemp.path, jioBare.path)),
+            "only temp copies are candidates"
+        )
+        check(DuplicateFinder.isTempOrHidden(jioTemp.path), "JioSphere chromium temp detected")
+        check(DuplicateFinder.isTempOrHidden(jioBare.path), "JioSphere bare temp detected")
     }
 
     println("----")

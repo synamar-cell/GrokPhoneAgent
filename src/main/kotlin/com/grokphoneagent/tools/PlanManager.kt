@@ -23,8 +23,13 @@ class PlanManager(
     private val plans = mutableMapOf<String, Plan>()
     private val transactions = mutableMapOf<String, Transaction>()
 
-    fun createPlan(operations: List<Operation>): Plan {
-        val planId = idGenerator()
+    /**
+     * Step 5: [planId] IS the transaction id and the quarantine
+     * folder name (planId == transactionId == .grok_quarantine/<id>).
+     * Callers that show the destination in an approval dialog pass
+     * the one id here; the approval token derives from that same id.
+     */
+    fun createPlan(operations: List<Operation>, planId: String = idGenerator()): Plan {
         var totalBytes = 0L
         val risks = mutableListOf<String>()
 
@@ -88,13 +93,27 @@ class PlanManager(
         planId: String,
         approvalToken: String,
         batchSize: Int = PhoneTools.DEFAULT_BATCH_SIZE,
-        // Step 4: caller may pre-generate the transaction id at plan
-        // time so the approval dialog can show the exact quarantine
-        // destination (<base>/.grok_quarantine/<transactionId>/).
-        transactionId: String = idGenerator(),
+        // Step 5: transaction id defaults to the plan id and must
+        // equal it — one id for plan, transaction and quarantine
+        // folder, so the dialog destination always matches history.
+        transactionId: String = planId,
         groupSha256: String? = null
     ): Transaction {
         val startedAt = clock()
+        if (transactionId != planId) {
+            return record(
+                Transaction(
+                    id = planId,
+                    planId = planId,
+                    status = TransactionStatus.REJECTED,
+                    results = emptyList(),
+                    startedAtEpochMs = startedAt,
+                    finishedAtEpochMs = clock(),
+                    message = "transactionId must equal planId (Step 5 unified id): " +
+                        "$transactionId != $planId"
+                )
+            )
+        }
         val plan = plans[planId]
         if (plan == null) {
             return record(
