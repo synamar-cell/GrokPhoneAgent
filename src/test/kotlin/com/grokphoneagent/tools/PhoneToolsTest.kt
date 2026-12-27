@@ -2,7 +2,9 @@ package com.grokphoneagent.tools
 
 import com.grokphoneagent.launcher.AppCategorizer
 import com.grokphoneagent.launcher.FolderOverrideStore
+import com.grokphoneagent.launcher.CardOpacity
 import com.grokphoneagent.launcher.LauncherAppInfo
+import com.grokphoneagent.launcher.LauncherSettingsStore
 import java.io.File
 import java.nio.file.Files
 
@@ -1418,6 +1420,274 @@ fun main() {
             "grokphoneagent-app-folders.json", FolderOverrideStore.FILE_NAME,
             "override filename unchanged"
         )
+    }
+
+
+    // ---------------------------------------------------------------
+    // Step 7.1 Categorizer fix + solid folder cards
+    // ---------------------------------------------------------------
+
+    test("Step 7.1: 60+ Indian apps categorize correctly") {
+        // package, label, expected folder
+        val samples = listOf(
+            Triple("com.whatsapp", "WhatsApp", AppCategorizer.COMMUNICATION),
+            Triple("org.telegram.messenger", "Telegram", AppCategorizer.COMMUNICATION),
+            Triple("com.google.android.gm", "Gmail", AppCategorizer.COMMUNICATION),
+            Triple("com.truecaller", "Truecaller", AppCategorizer.COMMUNICATION),
+            Triple("us.zoom.videomeetings", "Zoom", AppCategorizer.COMMUNICATION),
+            Triple("com.hdfcbank.mobilebanking", "HDFC Bank", AppCategorizer.FINANCE),
+            Triple("com.sbi.lotusintouch", "YONO SBI", AppCategorizer.FINANCE),
+            Triple("net.one97.paytm", "Paytm", AppCategorizer.FINANCE),
+            Triple("com.phonepe.app", "PhonePe", AppCategorizer.FINANCE),
+            Triple("com.google.android.apps.nbu.paisa.user", "Google Pay", AppCategorizer.FINANCE),
+            Triple("com.dreamplug.androidapp", "CRED", AppCategorizer.FINANCE),
+            Triple("com.zerodha.kite3", "Kite by Zerodha", AppCategorizer.TRADING),
+            Triple("com.nextbillion.groww", "Groww", AppCategorizer.TRADING),
+            Triple("in.upstox.app", "Upstox", AppCategorizer.TRADING),
+            Triple("com.msf.angelmobile", "Angel One", AppCategorizer.TRADING),
+            Triple("com.dhan.live", "Dhan", AppCategorizer.TRADING),
+            Triple("com.astrotalk", "Astrotalk", AppCategorizer.ASTROLOGY),
+            Triple("com.example.kundli", "Janam Kundli", AppCategorizer.ASTROLOGY),
+            Triple("com.example.panchang", "Daily Panchang", AppCategorizer.ASTROLOGY),
+            Triple("com.example.horoscope", "Daily Horoscope Rashifal", AppCategorizer.ASTROLOGY),
+            Triple("com.example.vastu", "Vastu Shastra", AppCategorizer.ASTROLOGY),
+            Triple("com.example.mantra", "Mantra Sadhana", AppCategorizer.ASTROLOGY),
+            Triple("com.instagram.android", "Instagram", AppCategorizer.SOCIAL),
+            Triple("com.facebook.katana", "Facebook", AppCategorizer.SOCIAL),
+            Triple("com.linkedin.android", "LinkedIn", AppCategorizer.SOCIAL),
+            Triple("in.mohalla.sharechat", "ShareChat", AppCategorizer.SOCIAL),
+            Triple("com.spotify.music", "Spotify", AppCategorizer.AUDIO),
+            Triple("com.gaana", "Gaana", AppCategorizer.AUDIO),
+            Triple("com.jio.media.jiobeats", "JioSaavn", AppCategorizer.AUDIO),
+            Triple("com.example.bhajan", "Bhajan Songs", AppCategorizer.AUDIO),
+            Triple("com.google.android.apps.youtube.music", "YouTube Music", AppCategorizer.AUDIO),
+            Triple("com.google.android.youtube", "YouTube", AppCategorizer.VIDEO),
+            Triple("in.startv.hotstar", "Disney+ Hotstar", AppCategorizer.VIDEO),
+            Triple("com.netflix.mediaclient", "Netflix", AppCategorizer.VIDEO),
+            Triple("com.zee5", "ZEE5", AppCategorizer.VIDEO),
+            Triple("com.sonyliv", "Sony LIV", AppCategorizer.VIDEO),
+            Triple("com.openai.chatgpt", "ChatGPT", AppCategorizer.AI),
+            Triple("com.google.android.apps.bard", "Gemini", AppCategorizer.AI),
+            Triple("ai.perplexity.app.android", "Perplexity", AppCategorizer.AI),
+            Triple("com.amazon.mshop.android.shopping", "Amazon", AppCategorizer.SHOPPING),
+            Triple("com.flipkart.android", "Flipkart", AppCategorizer.SHOPPING),
+            Triple("com.meesho.supply", "Meesho", AppCategorizer.SHOPPING),
+            Triple("in.swiggy.android", "Swiggy", AppCategorizer.SHOPPING),
+            Triple("com.grofers.customerapp", "Blinkit", AppCategorizer.SHOPPING),
+            Triple("com.paytmmall", "Paytm Mall", AppCategorizer.SHOPPING),
+            Triple("cris.org.in.prs.ima", "IRCTC Rail Connect", AppCategorizer.TRAVEL),
+            Triple("com.makemytrip", "MakeMyTrip", AppCategorizer.TRAVEL),
+            Triple("com.ubercab", "Uber", AppCategorizer.TRAVEL),
+            Triple("com.olacabs.customer", "Ola", AppCategorizer.TRAVEL),
+            Triple("com.example.incredibleindia", "Incredible India", AppCategorizer.TRAVEL),
+            Triple("com.google.android.apps.maps", "Maps", AppCategorizer.TRAVEL),
+            Triple("com.google.android.apps.photos", "Google Photos", AppCategorizer.PHOTOS),
+            Triple("com.canva.editor", "Canva", AppCategorizer.PHOTOS),
+            Triple("com.google.android.apps.docs", "Google Drive", AppCategorizer.DOCUMENTS),
+            Triple("com.digilocker.android", "DigiLocker", AppCategorizer.DOCUMENTS),
+            Triple("in.gov.umang.negd.g2c", "UMANG", AppCategorizer.DOCUMENTS),
+            Triple("com.adobe.reader", "Adobe Acrobat PDF Reader", AppCategorizer.DOCUMENTS),
+            Triple("com.example.news", "Telugu News Samachar", AppCategorizer.NEWS),
+            Triple("com.tv9", "TV9 Telugu News", AppCategorizer.NEWS),
+            Triple("com.apollo.patientapp", "Apollo 24|7", AppCategorizer.HEALTH),
+            Triple("com.pharmeasy", "PharmEasy", AppCategorizer.HEALTH),
+            Triple("com.peat.gartenbank", "Plantix", AppCategorizer.HEALTH),
+            Triple("com.example.yoga", "Yoga Meditation", AppCategorizer.HEALTH),
+            Triple("com.udemy.android", "Udemy Courses", AppCategorizer.EDUCATION),
+            Triple("com.duolingo", "Duolingo Learn", AppCategorizer.EDUCATION),
+            Triple("com.android.chrome", "Chrome", AppCategorizer.UTILITIES),
+            Triple("com.brave.browser", "Brave Browser", AppCategorizer.UTILITIES),
+            Triple("org.mozilla.firefox", "Firefox", AppCategorizer.UTILITIES),
+            Triple("com.opera.browser", "Opera Browser", AppCategorizer.UTILITIES),
+            Triple("com.github.android", "GitHub", AppCategorizer.DEVELOPMENT),
+            Triple("com.termux", "Termux Terminal", AppCategorizer.DEVELOPMENT),
+            Triple("com.ludo.king", "Ludo King Game", AppCategorizer.GAMES),
+            Triple("com.dream11", "Dream11 Fantasy", AppCategorizer.GAMES)
+        )
+        check(samples.size >= 60, "60+ samples, was ${samples.size}")
+        for ((pkg, label, expected) in samples) {
+            checkEquals(
+                expected,
+                AppCategorizer.categorize(LauncherAppInfo(pkg, label)),
+                "$label [$pkg]"
+            )
+        }
+        // Browsers are never Social, even if category says SOCIAL.
+        for ((pkg, label) in listOf(
+            "com.android.chrome" to "Chrome",
+            "com.brave.browser" to "Brave",
+            "org.mozilla.firefox" to "Firefox",
+            "com.opera.browser" to "Opera"
+        )) {
+            checkEquals(
+                AppCategorizer.UTILITIES,
+                AppCategorizer.categorize(
+                    LauncherAppInfo(pkg, label, androidCategory = 4)
+                ),
+                "browser $label not Social"
+            )
+        }
+        val infos = samples.map { LauncherAppInfo(it.first, it.second) }
+        val audit = AppCategorizer.audit(infos)
+        checkEquals(0, audit.missing, "missing 0 on 60+ samples")
+        checkEquals(
+            infos.size,
+            AppCategorizer.categorizeAll(infos).values.sumOf { it.size },
+            "counts sum = total"
+        )
+    }
+
+    test("Step 7.1: rule order, category fallback, display names, audit text") {
+        // Manual override wins over exact package + keywords, and a
+        // display-name override (short card label) still resolves.
+        checkEquals(
+            AppCategorizer.SOCIAL,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.whatsapp", "WhatsApp"),
+                mapOf("com.whatsapp" to "Social Media")
+            ),
+            "override wins"
+        )
+        checkEquals(
+            AppCategorizer.FINANCE,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.zqx", "Zqx"),
+                mapOf("com.example.zqx" to "Finance & UPI")
+            ),
+            "display-name override resolves to canonical"
+        )
+        // Specific before generic.
+        checkEquals(
+            AppCategorizer.SHOPPING,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.paytmmall2", "Paytm Mall")
+            ),
+            "Paytm Mall Shopping before Paytm Finance"
+        )
+        checkEquals(
+            AppCategorizer.AUDIO,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.ytm", "YouTube Music")
+            ),
+            "YouTube Music Audio before YouTube Video"
+        )
+        // Label keyword beats Android category; undefined category
+        // falls back to keywords before Other.
+        checkEquals(
+            AppCategorizer.ASTROLOGY,
+            AppCategorizer.categorize(
+                LauncherAppInfo(
+                    "com.example.zqx", "Kundli Jyotish",
+                    androidCategory = 4
+                )
+            ),
+            "label keyword before SOCIAL category"
+        )
+        checkEquals(
+            AppCategorizer.TRAVEL,
+            AppCategorizer.categorize(
+                LauncherAppInfo(
+                    "com.example.zqx", "Train Booking",
+                    androidCategory = -1
+                )
+            ),
+            "CATEGORY_UNDEFINED keyword fallback"
+        )
+        // Every category constant mapped when no keyword matches.
+        val byCategory = mapOf(
+            0 to AppCategorizer.GAMES, 1 to AppCategorizer.AUDIO,
+            2 to AppCategorizer.VIDEO, 3 to AppCategorizer.PHOTOS,
+            4 to AppCategorizer.SOCIAL, 5 to AppCategorizer.NEWS,
+            6 to AppCategorizer.TRAVEL, 7 to AppCategorizer.DOCUMENTS,
+            8 to AppCategorizer.UTILITIES
+        )
+        for ((category, expected) in byCategory) {
+            checkEquals(
+                expected,
+                AppCategorizer.categorize(
+                    LauncherAppInfo(
+                        "com.example.zqx", "Zqx Wobble",
+                        androidCategory = category
+                    )
+                ),
+                "android category $category"
+            )
+        }
+        // Short display names, canonical identity unchanged.
+        checkEquals(
+            "Astrology & Vedic",
+            AppCategorizer.displayName(AppCategorizer.ASTROLOGY),
+            "short display name"
+        )
+        checkEquals(
+            AppCategorizer.ASTROLOGY,
+            AppCategorizer.canonicalFolder("Astrology & Vedic"),
+            "display -> canonical"
+        )
+        checkEquals(
+            AppCategorizer.OTHER,
+            AppCategorizer.canonicalFolder("Other Apps - Check & Move"),
+            "canonical passthrough"
+        )
+        // Audit export: every folder, counts, label + package,
+        // Other complete.
+        val text = AppCategorizer.auditText(
+            listOf(
+                LauncherAppInfo("com.whatsapp", "WhatsApp"),
+                LauncherAppInfo("com.example.zqx", "Zqx Wobble")
+            )
+        )
+        check(text.contains("Missing 0"), "audit text missing 0")
+        check(
+            text.contains("Communication (Communication & Calls) — 1 apps"),
+            "audit folder header with count"
+        )
+        check(
+            text.contains("WhatsApp  [com.whatsapp]"),
+            "audit label + package"
+        )
+        check(
+            text.contains("Other Apps") && text.contains("Zqx Wobble"),
+            "audit Other complete"
+        )
+        checkEquals(
+            20, text.lines().count { it.contains(" — ") && it.endsWith(" apps") },
+            "audit lists all 20 folders"
+        )
+    }
+
+    test("Step 7.1: card opacity setting defaults Solid, survives reinstall") {
+        val f = Fixture()
+        try {
+            val download = File(f.root, "Download").apply { mkdirs() }
+            val file = File(download, LauncherSettingsStore.FILE_NAME)
+            checkEquals(
+                CardOpacity.SOLID,
+                LauncherSettingsStore(file).loadOpacity(),
+                "default Solid"
+            )
+            check(
+                LauncherSettingsStore(file).saveOpacity(CardOpacity.MEDIUM),
+                "opacity saved to shared storage"
+            )
+            // New instance = reinstall / cache wipe: shared file only.
+            checkEquals(
+                CardOpacity.MEDIUM,
+                LauncherSettingsStore(file).loadOpacity(),
+                "opacity survives reinstall"
+            )
+            checkEquals(
+                CardOpacity.TRANSPARENT, CardOpacity.MEDIUM.next(),
+                "cycle Medium -> Transparent"
+            )
+            checkEquals(
+                CardOpacity.SOLID, CardOpacity.TRANSPARENT.next(),
+                "cycle Transparent -> Solid"
+            )
+            checkEquals(235, CardOpacity.SOLID.alpha, "solid = 92% opacity")
+        } finally {
+            f.cleanup()
+        }
     }
 
     println("----")

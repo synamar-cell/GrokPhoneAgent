@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.grokphoneagent.launcher.AppCategorizer
 import com.grokphoneagent.tools.DuplicateExecutor
 import com.grokphoneagent.tools.DuplicateFinder
 import com.grokphoneagent.tools.OpType
@@ -39,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var planAllButton: Button
     private lateinit var planOneButton: Button
     private lateinit var exportButton: Button
+    private lateinit var opacityButton: Button
 
     private val scanCancelRequested = AtomicBoolean(false)
     @Volatile private var scanning = false
@@ -83,6 +85,10 @@ class MainActivity : Activity() {
             .apply { isEnabled = false }
         layout.addView(exportButton)
         layout.addView(button("TRANSACTION HISTORY / ROLLBACK") { showTransactionHistory() })
+        layout.addView(button("EXPORT APP FOLDERS") { exportAppFolders() })
+        opacityButton = button("") { cycleCardOpacity() }
+        layout.addView(opacityButton)
+        refreshOpacityButton()
         output = TextView(this).apply {
             text = "Grant storage access, enable the accessibility service, " +
                 "then Run READ Audit."
@@ -100,6 +106,62 @@ class MainActivity : Activity() {
                 )
             )
         })
+    }
+
+    /**
+     * Step 7.1: export every launcher folder (count, label +
+     * package, Other complete) to Download for rule tuning.
+     * Same loader/categorizer as the launcher home.
+     */
+    private fun exportAppFolders() {
+        output.text = "Exporting app folders\u2026"
+        Thread {
+            val apps = LauncherAppLoader.load(this, withIcons = false)
+                .map { it.info }
+            val overrides = LauncherAppLoader.overrideStore().load()
+            val text = AppCategorizer.auditText(apps, overrides)
+            val audit = AppCategorizer.audit(apps, overrides)
+            val download = LauncherAppLoader.downloadDir()
+            val file = File(download, LauncherActivity.AUDIT_FILE_NAME)
+            val saved = try {
+                download?.mkdirs()
+                file.writeText(text)
+                true
+            } catch (e: Exception) {
+                false
+            }
+            runOnUiThread {
+                output.text = if (saved) {
+                    "App folders exported: Download/${file.name}\n" +
+                        audit.line() +
+                        "\nShare this file for categorizer rule tuning."
+                } else {
+                    "Export failed \u2014 grant all-files access first " +
+                        "(Request Storage Access), then retry."
+                }
+                toast(
+                    if (saved) "Exported Download/${file.name}"
+                    else "Export failed"
+                )
+            }
+        }.start()
+    }
+
+    /** Folder card opacity: Solid (default) / Medium / Transparent. */
+    private fun refreshOpacityButton() {
+        val opacity = LauncherAppLoader.settingsStore().loadOpacity()
+        opacityButton.text = "Folder card opacity: ${opacity.label} (tap to change)"
+    }
+
+    private fun cycleCardOpacity() {
+        val store = LauncherAppLoader.settingsStore()
+        val next = store.loadOpacity().next()
+        val saved = store.saveOpacity(next)
+        refreshOpacityButton()
+        toast(
+            if (saved) "Folder cards: ${next.label}"
+            else "Could not save \u2014 grant all-files access first"
+        )
     }
 
     private fun button(label: String, onClick: () -> Unit): Button =

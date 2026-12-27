@@ -8,9 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.content.pm.ResolveInfo
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -35,6 +33,7 @@ import android.widget.Toast
 import android.widget.BaseAdapter
 import com.grokphoneagent.launcher.AppCategorizer
 import com.grokphoneagent.launcher.FolderOverrideStore
+import com.grokphoneagent.launcher.CardOpacity
 import com.grokphoneagent.launcher.LauncherAppInfo
 import java.io.File
 
@@ -69,7 +68,8 @@ class LauncherActivity : Activity() {
     private lateinit var firstRunBanner: LinearLayout
     private lateinit var pager: HorizontalScrollView
     private lateinit var pagerContent: LinearLayout
-    private lateinit var pageDots: TextView
+    private lateinit var pageDots: LinearLayout
+    private var cardOpacity: CardOpacity = CardOpacity.SOLID
     private lateinit var overlay: FrameLayout
 
     private var apps: List<AppEntry> = emptyList()
@@ -96,12 +96,12 @@ class LauncherActivity : Activity() {
         }
 
         searchBox = EditText(this).apply {
-            hint = "Search apps"
+            hint = "\uD83D\uDD0D  Search apps"
             setSingleLine(true)
             textSize = 16f
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.argb(200, 255, 255, 255))
-            background = roundedBackground(Color.argb(90, 0, 0, 0), dp(24))
+            setHintTextColor(Color.argb(220, 255, 255, 255))
+            background = cardBackground(CardOpacity.SOLID, dp(28))
             setPadding(dp(18), dp(10), dp(18), dp(10))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -116,7 +116,7 @@ class LauncherActivity : Activity() {
 
         firstRunBanner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBackground(Color.argb(170, 0, 0, 0), dp(16))
+            background = cardBackground(CardOpacity.SOLID, dp(20))
             setPadding(dp(16), dp(12), dp(16), dp(12))
             visibility = View.GONE
         }
@@ -160,11 +160,10 @@ class LauncherActivity : Activity() {
             )
         )
 
-        pageDots = TextView(this).apply {
+        pageDots = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+            setPadding(0, dp(6), 0, dp(2))
         }
         column.addView(pageDots, matchWrap())
 
@@ -180,7 +179,7 @@ class LauncherActivity : Activity() {
 
         overlay = FrameLayout(this).apply {
             visibility = View.GONE
-            setBackgroundColor(Color.argb(190, 0, 0, 0))
+            setBackgroundColor(Color.argb(215, 0, 0, 0))
             setOnClickListener { hideOverlay() }
         }
         root.addView(
@@ -205,6 +204,11 @@ class LauncherActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateFirstRunBanner()
+        val opacity = LauncherAppLoader.settingsStore().loadOpacity()
+        if (opacity != cardOpacity) {
+            cardOpacity = opacity
+            if (apps.isNotEmpty()) renderFolderPages()
+        }
         loadAppsIfNeeded()
     }
 
@@ -256,49 +260,17 @@ class LauncherActivity : Activity() {
         }.start()
     }
 
-    private fun queryLauncherApps(): List<AppEntry> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved: List<ResolveInfo> = try {
-            packageManager.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-        } catch (e: Exception) {
-            emptyList()
-        }
-        val seenPackages = mutableSetOf<String>()
-        val entries = mutableListOf<AppEntry>()
-        for (resolveInfo in resolved) {
-            val activityInfo = resolveInfo.activityInfo ?: continue
-            val packageName = activityInfo.packageName ?: continue
-            if (!seenPackages.add(packageName)) continue
-            val appInfo: ApplicationInfo? = activityInfo.applicationInfo
-            val label = resolveInfo.loadLabel(packageManager)?.toString()
-                ?.takeIf { it.isNotBlank() } ?: packageName
-            val icon = try {
-                resolveInfo.loadIcon(packageManager)
-            } catch (e: Exception) {
-                null
-            }
-            entries += AppEntry(
-                info = LauncherAppInfo(
-                    packageName = packageName,
-                    label = label,
-                    activityName = activityInfo.name ?: "",
-                    androidCategory = appInfo?.category ?: -1,
-                    isSystem = appInfo != null &&
-                        (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                ),
-                icon = icon,
+    private fun queryLauncherApps(): List<AppEntry> =
+        LauncherAppLoader.load(this, withIcons = true).map { loaded ->
+            AppEntry(
+                info = loaded.info,
+                icon = loaded.icon,
                 folder = AppCategorizer.OTHER
             )
         }
-        return entries.sortedBy { it.info.label.lowercase() }
-    }
 
-    private fun overrideStore(): FolderOverrideStore {
-        val download = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_DOWNLOADS
-        )
-        return FolderOverrideStore(File(download, FolderOverrideStore.FILE_NAME))
-    }
+    private fun overrideStore(): FolderOverrideStore =
+        LauncherAppLoader.overrideStore()
 
     // ---------------------------------------------------------------
     // Folder pages
@@ -315,8 +287,9 @@ class LauncherActivity : Activity() {
                 numColumns = 3
                 horizontalSpacing = dp(10)
                 verticalSpacing = dp(10)
-                setPadding(dp(4), dp(10), dp(4), dp(10))
-                adapter = FolderAdapter(pageFolders)
+                setPadding(dp(2), dp(10), dp(2), dp(6))
+                clipToPadding = false
+                adapter = FolderAdapter(pageFolders, folderCellHeight())
                 setOnItemClickListener { _, _, position, _ ->
                     showFolderContents(pageFolders[position])
                 }
@@ -336,23 +309,72 @@ class LauncherActivity : Activity() {
     }
 
     private fun updatePageDots(scrollX: Int) {
-        val pageCount = maxOf(
-            1,
-            AppCategorizer.pageCount(folders.size)
-        )
-        if (pageCount <= 1) {
-            pageDots.text = ""
-            return
-        }
+        val pageCount = maxOf(1, AppCategorizer.pageCount(folders.size))
+        pageDots.removeAllViews()
+        if (pageCount <= 1) return
         val pageWidth = maxOf(1, resources.displayMetrics.widthPixels - dp(24))
-        val current = (scrollX / pageWidth).coerceIn(0, pageCount - 1)
-        pageDots.text = (0 until pageCount).joinToString(" ") {
-            if (it == current) "●" else "○"
+        val current = ((scrollX + pageWidth / 2) / pageWidth)
+            .coerceIn(0, pageCount - 1)
+        for (i in 0 until pageCount) {
+            val active = i == current
+            pageDots.addView(
+                View(this).apply {
+                    background = roundedBackground(
+                        if (active) ACCENT else Color.argb(160, 255, 255, 255),
+                        dp(6)
+                    )
+                },
+                LinearLayout.LayoutParams(
+                    if (active) dp(22) else dp(10), dp(10)
+                ).apply { setMargins(dp(4), 0, dp(4), 0) }
+            )
         }
     }
 
+    /** Equal card height: 4 rows + count pill fit the page. */
+    private fun folderCellHeight(): Int {
+        val available = if (pager.height > 0) pager.height
+        else resources.displayMetrics.heightPixels - dp(260)
+        val cell = (available - dp(16) - 3 * dp(10)) / 4
+        return cell.coerceIn(dp(118), dp(168))
+    }
+
+    private fun folderAccent(folder: String): Int = when (folder) {
+        AppCategorizer.COMMUNICATION -> Color.rgb(46, 204, 113)
+        AppCategorizer.FINANCE -> Color.rgb(39, 174, 96)
+        AppCategorizer.TRADING -> Color.rgb(22, 160, 133)
+        AppCategorizer.ASTROLOGY -> Color.rgb(243, 156, 18)
+        AppCategorizer.SOCIAL -> Color.rgb(52, 152, 219)
+        AppCategorizer.AUDIO -> Color.rgb(155, 89, 182)
+        AppCategorizer.VIDEO -> Color.rgb(231, 76, 60)
+        AppCategorizer.AI -> Color.rgb(0, 188, 212)
+        AppCategorizer.SHOPPING -> Color.rgb(255, 112, 67)
+        AppCategorizer.TRAVEL -> Color.rgb(41, 182, 246)
+        AppCategorizer.PHOTOS -> Color.rgb(236, 64, 122)
+        AppCategorizer.DOCUMENTS -> Color.rgb(255, 193, 7)
+        AppCategorizer.NEWS -> Color.rgb(120, 144, 156)
+        AppCategorizer.HEALTH -> Color.rgb(102, 187, 106)
+        AppCategorizer.EDUCATION -> Color.rgb(92, 107, 192)
+        AppCategorizer.UTILITIES -> Color.rgb(158, 158, 158)
+        AppCategorizer.DEVELOPMENT -> Color.rgb(38, 198, 218)
+        AppCategorizer.GAMES -> Color.rgb(171, 71, 188)
+        AppCategorizer.SYSTEM -> Color.rgb(117, 117, 117)
+        else -> Color.rgb(255, 87, 34)
+    }
+
+    /** Solid dark card (#1C1C1E) with subtle border + shadow. */
+    private fun cardBackground(
+        opacity: CardOpacity,
+        radiusPx: Int
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.argb(opacity.alpha, 28, 28, 30))
+        cornerRadius = radiusPx.toFloat()
+        setStroke(dp(1), Color.argb(70, 255, 255, 255))
+    }
+
     private inner class FolderAdapter(
-        private val folderNames: List<String>
+        private val folderNames: List<String>,
+        private val cellHeight: Int
     ) : BaseAdapter() {
         override fun getCount(): Int = folderNames.size
         override fun getItem(position: Int): String = folderNames[position]
@@ -364,13 +386,21 @@ class LauncherActivity : Activity() {
             val cell = LinearLayout(this@LauncherActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = roundedBackground(Color.argb(110, 255, 255, 255), dp(20))
-                setPadding(dp(8), dp(10), dp(8), dp(10))
+                background = cardBackground(cardOpacity, dp(24))
+                elevation = dp(6).toFloat()
+                setPadding(dp(8), dp(10), dp(8), dp(8))
+                layoutParams = android.widget.AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, cellHeight
+                )
+                contentDescription =
+                    "${AppCategorizer.displayName(folder)}, ${inFolder.size} apps"
             }
-            // Mini icons of the first apps inside (2x2) + count badge.
+            // Larger 2x2 mini icons of the first apps inside.
             val miniGrid = LinearLayout(this@LauncherActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
+                background = roundedBackground(Color.argb(45, 255, 255, 255), dp(14))
+                setPadding(dp(5), dp(5), dp(5), dp(5))
             }
             for (row in 0 until 2) {
                 val rowLayout = LinearLayout(this@LauncherActivity).apply {
@@ -382,30 +412,36 @@ class LauncherActivity : Activity() {
                     rowLayout.addView(ImageView(this@LauncherActivity).apply {
                         if (entry?.icon != null) setImageDrawable(entry.icon)
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                    }, LinearLayout.LayoutParams(dp(30), dp(30)))
+                    }, LinearLayout.LayoutParams(dp(27), dp(27)).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    })
                 }
                 miniGrid.addView(rowLayout)
             }
             cell.addView(miniGrid)
             cell.addView(TextView(this@LauncherActivity).apply {
-                text = folder
+                text = AppCategorizer.displayName(folder)
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                textSize = 13f
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
                 maxLines = 2
-                setShadowLayer(4f, 0f, 1f, Color.BLACK)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1.05f)
             }, matchWrap(topMargin = dp(6)))
+            // Count pill INSIDE the card, high-contrast accent.
             cell.addView(TextView(this@LauncherActivity).apply {
-                text = "${inFolder.size}"
+                text = "${inFolder.size} apps"
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 textSize = 12f
-                background = roundedBackground(Color.argb(180, 0, 0, 0), dp(12))
-                setPadding(dp(10), dp(2), dp(10), dp(2))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                background = roundedBackground(folderAccent(folder), dp(12))
+                setPadding(dp(12), dp(3), dp(12), dp(3))
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) })
+            ).apply { topMargin = dp(5) })
             return cell
         }
     }
@@ -416,7 +452,12 @@ class LauncherActivity : Activity() {
 
     private fun showFolderContents(folder: String) {
         val inFolder = folders[folder].orEmpty()
-        showAppGrid(title = folder, entries = inFolder, showFolderName = false)
+        showAppGrid(
+            title = AppCategorizer.displayName(folder) +
+                " \u00B7 ${inFolder.size} apps",
+            entries = inFolder,
+            showFolderName = false
+        )
     }
 
     private fun showSearchResults(query: String) {
@@ -441,7 +482,7 @@ class LauncherActivity : Activity() {
         overlay.removeAllViews()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBackground(Color.argb(235, 30, 30, 30), dp(20))
+            background = cardBackground(CardOpacity.SOLID, dp(24))
             setPadding(dp(16), dp(14), dp(16), dp(14))
             // Taps inside the panel must not close the overlay.
             setOnClickListener { }
@@ -449,7 +490,8 @@ class LauncherActivity : Activity() {
         panel.addView(TextView(this).apply {
             text = title
             setTextColor(Color.WHITE)
-            textSize = 18f
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
         }, matchWrap())
         val grid = GridView(this).apply {
             numColumns = 4
@@ -504,17 +546,18 @@ class LauncherActivity : Activity() {
             cell.addView(ImageView(this@LauncherActivity).apply {
                 if (entry.icon != null) setImageDrawable(entry.icon)
                 scaleType = ImageView.ScaleType.FIT_CENTER
-            }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            }, LinearLayout.LayoutParams(dp(56), dp(56)))
             cell.addView(TextView(this@LauncherActivity).apply {
                 text = entry.info.label
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                textSize = 12f
+                textSize = 13f
                 maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
             }, matchWrap(topMargin = dp(4)))
             if (showFolderName) {
                 cell.addView(TextView(this@LauncherActivity).apply {
-                    text = entry.folder
+                    text = AppCategorizer.displayName(entry.folder)
                     gravity = Gravity.CENTER
                     setTextColor(Color.argb(200, 255, 255, 255))
                     textSize = 10f
@@ -561,9 +604,11 @@ class LauncherActivity : Activity() {
 
     private fun showMoveToFolder(entry: AppEntry) {
         val folderNames = AppCategorizer.FOLDERS.toTypedArray()
+        val displayNames = folderNames
+            .map { AppCategorizer.displayName(it) }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Move ${entry.info.label} to")
-            .setItems(folderNames) { _, which ->
+            .setItems(displayNames) { _, which ->
                 val target = folderNames[which]
                 Thread {
                     val saved = overrideStore().move(entry.info.packageName, target)
@@ -571,7 +616,7 @@ class LauncherActivity : Activity() {
                         if (saved) {
                             Toast.makeText(
                                 this,
-                                "${entry.info.label} moved to $target",
+                                "${entry.info.label} moved to ${AppCategorizer.displayName(target)}",
                                 Toast.LENGTH_SHORT
                             ).show()
                         } else {
@@ -613,7 +658,7 @@ class LauncherActivity : Activity() {
     private fun buildDock(): LinearLayout {
         val dock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundedBackground(Color.argb(110, 0, 0, 0), dp(24))
+            background = cardBackground(CardOpacity.SOLID, dp(26))
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         dock.addView(dockButton("Phone", Intent(Intent.ACTION_DIAL)), dockParams())
@@ -695,7 +740,8 @@ class LauncherActivity : Activity() {
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 textSize = 12f
-                setShadowLayer(4f, 0f, 1f, Color.BLACK)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                maxLines = 1
             })
         }
     }
@@ -711,7 +757,7 @@ class LauncherActivity : Activity() {
             .setMessage(
                 audit.line() + "\n" +
                     folders.entries.joinToString("\n") { (folder, inFolder) ->
-                        "$folder: ${inFolder.size}"
+                        "${AppCategorizer.displayName(folder)}: ${inFolder.size}"
                     }
             )
             .setItems(
@@ -733,21 +779,11 @@ class LauncherActivity : Activity() {
 
     private fun exportAudit(audit: AppCategorizer.Audit) {
         Thread {
-            val download = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS
+            val download = LauncherAppLoader.downloadDir()
+            val file = File(download, AUDIT_FILE_NAME)
+            val text = AppCategorizer.auditText(
+                apps.map { it.info }, overrideStore().load()
             )
-            val file = File(download, "grokphoneagent-launcher-audit.txt")
-            val text = buildString {
-                appendLine("Saarthi Phone Agent Launcher — app folder audit")
-                appendLine(audit.line())
-                appendLine()
-                for ((folder, inFolder) in folders) {
-                    appendLine("$folder (${inFolder.size})")
-                    for (entry in inFolder) {
-                        appendLine("  ${entry.info.label}  [${entry.info.packageName}]")
-                    }
-                }
-            }
             val saved = try {
                 download?.mkdirs()
                 file.writeText(text)
@@ -837,5 +873,7 @@ class LauncherActivity : Activity() {
 
     companion object {
         private const val REQUEST_HOME_ROLE = 7001
+        const val AUDIT_FILE_NAME = "saarthi-app-folders-audit.txt"
+        private val ACCENT: Int = Color.rgb(255, 193, 7)
     }
 }
