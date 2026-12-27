@@ -1247,7 +1247,7 @@ fun main() {
         checkEquals(AppCategorizer.VIDEO, folder("com.google.android.youtube", "YouTube"), "YouTube")
         checkEquals(AppCategorizer.SOCIAL, folder("com.instagram.android", "Instagram"), "Instagram")
         checkEquals(AppCategorizer.AI, folder("com.openai.chatgpt", "ChatGPT"), "ChatGPT")
-        checkEquals(AppCategorizer.UTILITIES, folder("com.grokphoneagent", "GrokPhoneAgent"), "own app is tools, not AI")
+        checkEquals(AppCategorizer.UTILITIES, folder("com.grokphoneagent", "Meta Muse Agent App"), "own app is tools, not AI")
     }
 
     test("Step 7: every sample app placed, missing 0, folder counts sum to total") {
@@ -1371,6 +1371,53 @@ fun main() {
         } finally {
             f.cleanup()
         }
+    }
+
+
+    test("Step 7 name: label is Meta Muse Agent App, package unchanged") {
+        // Source assertion (works from repo root and from app/ module
+        // dir under Gradle): display label changed, applicationId
+        // did not, so the APK still installs over v0.6.0.
+        fun readFirst(candidates: List<String>): String {
+            for (candidate in candidates) {
+                val file = File(candidate)
+                if (file.isFile) return file.readText()
+            }
+            throw AssertionError("none of $candidates found from ${File(".").absolutePath}")
+        }
+        val manifest = readFirst(
+            listOf(
+                "app/src/main/AndroidManifest.xml",
+                "src/main/AndroidManifest.xml",
+                "../app/src/main/AndroidManifest.xml"
+            )
+        )
+        check(
+            manifest.contains("android:label=\"Meta Muse Agent App\""),
+            "manifest label is Meta Muse Agent App"
+        )
+        check(
+            manifest.contains(".app.LauncherActivity"),
+            "LauncherActivity still declared"
+        )
+        val buildGradle = readFirst(
+            listOf("app/build.gradle.kts", "build.gradle.kts", "../app/build.gradle.kts")
+        )
+        check(
+            buildGradle.contains("applicationId = \"com.grokphoneagent\""),
+            "applicationId unchanged: installs over v0.6.0"
+        )
+        checkEquals(
+            AppCategorizer.UTILITIES,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.grokphoneagent", "Meta Muse Agent App")
+            ),
+            "own app package unchanged, still Utilities & Phone Tools"
+        )
+        checkEquals(
+            "grokphoneagent-app-folders.json", FolderOverrideStore.FILE_NAME,
+            "override filename unchanged"
+        )
     }
 
     println("----")

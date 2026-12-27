@@ -39,13 +39,15 @@ import com.grokphoneagent.launcher.LauncherAppInfo
 import java.io.File
 
 /**
- * Step 7 Launcher Mode: GrokPhoneAgent as the Android HOME app.
+ * Step 7 Launcher Mode: Meta Muse Agent App as the Android HOME app.
+ * Display name only; package/applicationId remain com.grokphoneagent
+ * so updates install over v0.6.0.
  *
  * All launcher apps live in named usage folders on at most two
  * swipeable pages (search on top, fixed dock at the bottom,
  * wallpaper visible behind semi-transparent folders). Phone Tools
  * (MainActivity) is unchanged and reachable from the dock
- * "Grok Tools" button or by long-pressing empty launcher area.
+ * "Muse Tools" button or by long-pressing empty launcher area.
  *
  * No uninstall / disable / clear-data anywhere in v1. Long-press
  * an app only offers Move to folder / App info. Manual moves are
@@ -119,7 +121,7 @@ class LauncherActivity : Activity() {
             visibility = View.GONE
         }
         firstRunBanner.addView(TextView(this).apply {
-            text = "Set GrokPhoneAgent as your Home app to see all apps " +
+            text = "Set Meta Muse Agent App as your Home app to see all apps " +
                 "in named folders on one or two pages. Fully reversible: " +
                 "switch back to the vivo launcher anytime in Settings. " +
                 "Your old home pages are not deleted."
@@ -127,7 +129,7 @@ class LauncherActivity : Activity() {
             textSize = 14f
         })
         firstRunBanner.addView(TextView(this).apply {
-            text = "Set GrokPhoneAgent as Home app"
+            text = "Set Meta Muse Agent App as Home app"
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -577,7 +579,7 @@ class LauncherActivity : Activity() {
                                 this,
                                 "Could not save move to Download/" +
                                     FolderOverrideStore.FILE_NAME +
-                                    " — grant all-files access in Grok Tools",
+                                    " — grant all-files access in Muse Tools",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
@@ -605,7 +607,7 @@ class LauncherActivity : Activity() {
     }
 
     // ---------------------------------------------------------------
-    // Dock: Phone, Messages, Camera, Grok Tools
+    // Dock: Phone, Messages, Camera, Muse Tools
     // ---------------------------------------------------------------
 
     private fun buildDock(): LinearLayout {
@@ -626,7 +628,7 @@ class LauncherActivity : Activity() {
             dockButton("Camera", Intent(MediaStore.ACTION_IMAGE_CAPTURE)),
             dockParams()
         )
-        val toolsCell = dockCell("Grok Tools", null) {
+        val toolsCell = dockCell("Muse Tools", null) {
             startActivity(Intent(this, MainActivity::class.java))
         }
         dock.addView(toolsCell, dockParams())
@@ -705,7 +707,7 @@ class LauncherActivity : Activity() {
     private fun showLauncherMenu() {
         val audit = AppCategorizer.audit(apps.map { it.info }, overrideStore().load())
         AlertDialog.Builder(this)
-            .setTitle("GrokPhoneAgent Launcher")
+            .setTitle("Meta Muse Agent App Launcher")
             .setMessage(
                 audit.line() + "\n" +
                     folders.entries.joinToString("\n") { (folder, inFolder) ->
@@ -716,7 +718,7 @@ class LauncherActivity : Activity() {
                 arrayOf(
                     "Open Phone Tools",
                     "Export app folder audit (.txt)",
-                    "Set GrokPhoneAgent as Home app"
+                    "Set Meta Muse Agent App as Home app"
                 )
             ) { _, which ->
                 when (which) {
@@ -736,7 +738,7 @@ class LauncherActivity : Activity() {
             )
             val file = File(download, "grokphoneagent-launcher-audit.txt")
             val text = buildString {
-                appendLine("GrokPhoneAgent Launcher — app folder audit")
+                appendLine("Meta Muse Agent App Launcher — app folder audit")
                 appendLine(audit.line())
                 appendLine()
                 for ((folder, inFolder) in folders) {
@@ -757,7 +759,7 @@ class LauncherActivity : Activity() {
                 Toast.makeText(
                     this,
                     if (saved) "Audit exported: Download/${file.name}"
-                    else "Export failed — grant all-files access in Grok Tools",
+                    else "Export failed — grant all-files access in Muse Tools",
                     Toast.LENGTH_LONG
                 ).show()
             }
