@@ -31,6 +31,26 @@
             </intent-filter>
         </activity>
 
+        <!-- Step 7 Launcher Mode: HOME launcher, separate from the
+             Phone Tools MainActivity above (unchanged). Wallpaper
+             theme keeps the user's wallpaper visible behind the
+             semi-transparent folders. -->
+        <activity
+            android:name=".app.LauncherActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:clearTaskOnLaunch="true"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Wallpaper.NoTitleBar"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".app.PhoneAccessibilityService"
             android:exported="true"

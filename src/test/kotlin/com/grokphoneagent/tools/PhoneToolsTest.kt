@@ -1,5 +1,8 @@
 package com.grokphoneagent.tools
 
+import com.grokphoneagent.launcher.AppCategorizer
+import com.grokphoneagent.launcher.FolderOverrideStore
+import com.grokphoneagent.launcher.LauncherAppInfo
 import java.io.File
 import java.nio.file.Files
 
@@ -1221,6 +1224,149 @@ fun main() {
                 QuarantineManager.DELETE_PERMANENT_MESSAGE, delete.message,
                 "permanent delete message"
             )
+            check(a.exists() && b.exists(), "nothing moved or deleted")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+
+    // ---------------------------------------------------------------
+    // Step 7 Launcher Mode: categorization, overrides, audit
+    // ---------------------------------------------------------------
+
+    test("Step 7: known packages land in their usage folders") {
+        fun folder(pkg: String, label: String) =
+            AppCategorizer.categorize(LauncherAppInfo(pkg, label))
+        checkEquals(AppCategorizer.COMMUNICATION, folder("com.whatsapp", "WhatsApp"), "WhatsApp")
+        checkEquals(AppCategorizer.FINANCE, folder("com.sbi.lotusintouch", "YONO SBI"), "bank")
+        checkEquals(AppCategorizer.FINANCE, folder("net.one97.paytm", "Paytm"), "UPI/payments")
+        checkEquals(AppCategorizer.FINANCE, folder("com.phonepe.app", "PhonePe"), "PhonePe")
+        checkEquals(AppCategorizer.TRADING, folder("com.zerodha.kite3", "Kite"), "Zerodha/Kite")
+        checkEquals(AppCategorizer.ASTROLOGY, folder("com.astrotalk", "Astrotalk"), "Astrotalk")
+        checkEquals(AppCategorizer.VIDEO, folder("com.google.android.youtube", "YouTube"), "YouTube")
+        checkEquals(AppCategorizer.SOCIAL, folder("com.instagram.android", "Instagram"), "Instagram")
+        checkEquals(AppCategorizer.AI, folder("com.openai.chatgpt", "ChatGPT"), "ChatGPT")
+        checkEquals(AppCategorizer.UTILITIES, folder("com.grokphoneagent", "GrokPhoneAgent"), "own app is tools, not AI")
+    }
+
+    test("Step 7: every sample app placed, missing 0, folder counts sum to total") {
+        val samples = listOf(
+            LauncherAppInfo("com.whatsapp", "WhatsApp"),
+            LauncherAppInfo("com.zerodha.kite3", "Kite"),
+            LauncherAppInfo("com.example.unknownapp", "Zqx Wobble"),
+            LauncherAppInfo("com.android.settings", "Settings", isSystem = true),
+            LauncherAppInfo("com.example.systemthing", "System Thing", isSystem = true),
+            LauncherAppInfo("com.example.racer", "Racer", androidCategory = 0),
+            LauncherAppInfo("com.example.tunes", "Tunes", androidCategory = 1),
+            LauncherAppInfo("com.swiggy.android", "Swiggy"),
+            LauncherAppInfo("org.telegram.messenger", "Telegram")
+        )
+        val grouped = AppCategorizer.categorizeAll(samples)
+        checkEquals(samples.size, grouped.values.sumOf { it.size }, "counts sum = total")
+        val audit = AppCategorizer.audit(samples)
+        checkEquals(samples.size, audit.total, "audit total")
+        checkEquals(samples.size, audit.placed, "audit placed")
+        checkEquals(0, audit.missing, "audit missing must be 0")
+        check(audit.line().contains("Missing 0"), "audit line shows Missing 0: ${audit.line()}")
+        check(grouped.keys.all { it in AppCategorizer.FOLDERS }, "only named folders used")
+        check(grouped.values.none { it.isEmpty() }, "empty folders hidden")
+    }
+
+    test("Step 7: fallback only when no rule matches; system and category signals used") {
+        checkEquals(
+            AppCategorizer.OTHER,
+            AppCategorizer.categorize(LauncherAppInfo("com.example.zqx", "Zqx Wobble")),
+            "unknown non-system app falls back to Other"
+        )
+        checkEquals(
+            AppCategorizer.SYSTEM,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.zqx", "Zqx Wobble", isSystem = true)
+            ),
+            "unknown system app goes to System Apps, not Other"
+        )
+        checkEquals(
+            AppCategorizer.GAMES,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.zqx", "Zqx Wobble", androidCategory = 0)
+            ),
+            "Android GAME category used when no keyword matches"
+        )
+        checkEquals(
+            AppCategorizer.TRAVEL,
+            AppCategorizer.categorize(
+                LauncherAppInfo("com.example.zqx", "Zqx Wobble", androidCategory = 6)
+            ),
+            "Android MAPS category used when no keyword matches"
+        )
+    }
+
+    test("Step 7: manual override wins over rules and survives cache wipe") {
+        val f = Fixture()
+        try {
+            // Shared-storage stand-in: Download/grokphoneagent-app-folders.json
+            val download = File(f.root, "Download").apply { mkdirs() }
+            val store = FolderOverrideStore(File(download, FolderOverrideStore.FILE_NAME))
+            check(store.move("com.whatsapp", AppCategorizer.SOCIAL), "override saved")
+            // Simulate uninstall/reinstall + app-private cache wipe:
+            // a brand-new store instance reads only the shared file.
+            val reloaded = FolderOverrideStore(
+                File(download, FolderOverrideStore.FILE_NAME)
+            ).load()
+            checkEquals(AppCategorizer.SOCIAL, reloaded["com.whatsapp"], "override reloaded")
+            checkEquals(
+                AppCategorizer.SOCIAL,
+                AppCategorizer.categorize(
+                    LauncherAppInfo("com.whatsapp", "WhatsApp"), reloaded
+                ),
+                "manual override wins over keyword rule"
+            )
+            // Invalid folder names in the file are ignored, not trusted.
+            File(download, FolderOverrideStore.FILE_NAME).writeText(
+                "{\"version\":1,\"overrides\":{\"com.whatsapp\":\"No Such Folder\"}}"
+            )
+            check(store.load().isEmpty(), "invalid override folder ignored")
+            checkEquals(
+                AppCategorizer.COMMUNICATION,
+                AppCategorizer.categorize(
+                    LauncherAppInfo("com.whatsapp", "WhatsApp"), store.load()
+                ),
+                "rule applies again after invalid override dropped"
+            )
+        } finally {
+            f.cleanup()
+        }
+    }
+
+    test("Step 7: 20 named folders fit on at most two pages") {
+        checkEquals(20, AppCategorizer.FOLDERS.size, "20 usage folders")
+        checkEquals(20, AppCategorizer.FOLDERS.toSet().size, "folder names unique")
+        checkEquals(1, AppCategorizer.pageCount(0), "no folders = one page")
+        checkEquals(1, AppCategorizer.pageCount(12), "12 folders = one page")
+        checkEquals(2, AppCategorizer.pageCount(20), "all 20 folders = two pages")
+        check(
+            AppCategorizer.FOLDERS.last() == AppCategorizer.OTHER,
+            "fallback folder listed last with count shown"
+        )
+    }
+
+    test("Step 7 regression: permanent delete disabled, REVIEW_REQUIRED no EXECUTE") {
+        val f = Fixture()
+        try {
+            val a = f.file("Download/report-a.bin", "a".repeat(100))
+            val b = f.file("Documents/report-b.bin", "b".repeat(100))
+            val result = DuplicateFinder.scan(
+                roots = listOf(File(f.root, "Download"), File(f.root, "Documents")),
+                minFileSizeBytes = 10
+            )
+            check(result.reviewRequiredGroups.isNotEmpty(), "review group present")
+            checkEquals(
+                0, DuplicateFinder.quarantineOperations(result.exactGroups).size,
+                "REVIEW_REQUIRED still has no quarantine operations"
+            )
+            val delete = f.quarantineManager.deletePermanent(a)
+            checkEquals(OpStatus.FAILED, delete.status, "permanent delete still disabled")
             check(a.exists() && b.exists(), "nothing moved or deleted")
         } finally {
             f.cleanup()
