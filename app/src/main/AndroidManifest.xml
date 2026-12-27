@@ -18,7 +18,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Meta Muse Agent App"
+        android:label="Saarthi Phone Agent"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
@@ -37,7 +37,7 @@
              semi-transparent folders. -->
         <activity
             android:name=".app.LauncherActivity"
-            android:label="Meta Muse Agent App"
+            android:label="Saarthi Phone Agent"
             android:exported="true"
             android:launchMode="singleTask"
             android:clearTaskOnLaunch="true"

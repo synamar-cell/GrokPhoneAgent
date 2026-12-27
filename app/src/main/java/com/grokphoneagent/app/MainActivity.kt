@@ -52,7 +52,7 @@ class MainActivity : Activity() {
             setPadding(48, 48, 48, 48)
         }
         layout.addView(TextView(this).apply {
-            text = "Meta Muse Agent App — Phone Tools"
+            text = "Saarthi Phone Agent — Phone Tools"
             textSize = 20f
         })
         layout.addView(TextView(this).apply {

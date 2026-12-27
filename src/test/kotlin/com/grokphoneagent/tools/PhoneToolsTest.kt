@@ -1247,7 +1247,7 @@ fun main() {
         checkEquals(AppCategorizer.VIDEO, folder("com.google.android.youtube", "YouTube"), "YouTube")
         checkEquals(AppCategorizer.SOCIAL, folder("com.instagram.android", "Instagram"), "Instagram")
         checkEquals(AppCategorizer.AI, folder("com.openai.chatgpt", "ChatGPT"), "ChatGPT")
-        checkEquals(AppCategorizer.UTILITIES, folder("com.grokphoneagent", "Meta Muse Agent App"), "own app is tools, not AI")
+        checkEquals(AppCategorizer.UTILITIES, folder("com.grokphoneagent", "Saarthi Phone Agent"), "own app is tools, not AI")
     }
 
     test("Step 7: every sample app placed, missing 0, folder counts sum to total") {
@@ -1374,7 +1374,7 @@ fun main() {
     }
 
 
-    test("Step 7 name: label is Meta Muse Agent App, package unchanged") {
+    test("Step 7 name: label is Saarthi Phone Agent, package unchanged") {
         // Source assertion (works from repo root and from app/ module
         // dir under Gradle): display label changed, applicationId
         // did not, so the APK still installs over v0.6.0.
@@ -1393,8 +1393,8 @@ fun main() {
             )
         )
         check(
-            manifest.contains("android:label=\"Meta Muse Agent App\""),
-            "manifest label is Meta Muse Agent App"
+            manifest.contains("android:label=\"Saarthi Phone Agent\""),
+            "manifest label is Saarthi Phone Agent"
         )
         check(
             manifest.contains(".app.LauncherActivity"),
@@ -1410,7 +1410,7 @@ fun main() {
         checkEquals(
             AppCategorizer.UTILITIES,
             AppCategorizer.categorize(
-                LauncherAppInfo("com.grokphoneagent", "Meta Muse Agent App")
+                LauncherAppInfo("com.grokphoneagent", "Saarthi Phone Agent")
             ),
             "own app package unchanged, still Utilities & Phone Tools"
         )
