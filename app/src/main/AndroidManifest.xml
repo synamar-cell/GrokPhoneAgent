@@ -9,7 +9,7 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- Step 7.1 Page 0 live news: public RSS feeds only. -->
+    <!-- Live news inside Saarthi: public RSS feeds only. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Declared only, for listApps() package visibility.
@@ -25,6 +25,7 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
+        <!-- Saarthi Tools: duplicate/history/export entry. -->
         <activity
             android:name=".app.MainActivity"
             android:exported="true">
@@ -32,28 +33,41 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- Step 7 Launcher Mode: HOME launcher, separate from the
-             Phone Tools MainActivity above (unchanged). Wallpaper
-             theme keeps the user's wallpaper visible behind the
-             semi-transparent folders. -->
+        <!-- Saarthi Groups (Step 7.2 WITHOUT launcher): normal
+             activity opened via app entry, home-screen widget, or
+             shortcut. NO HOME category: vivo system launcher
+             remains default, its Home + left News untouched. -->
         <activity
             android:name=".app.LauncherActivity"
-            android:label="Saarthi Phone Agent"
+            android:label="Saarthi Groups"
             android:exported="true"
             android:launchMode="singleTask"
-            android:clearTaskOnLaunch="true"
-            android:stateNotNeeded="true"
-            android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Wallpaper.NoTitleBar"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- "Saarthi Groups" home-screen widget: user places it
+             manually on the vivo Home; tap opens group pages. -->
+        <receiver
+            android:name=".app.GroupsWidgetProvider"
+            android:exported="true"
+            android:label="Saarthi Groups">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_saarthi_groups" />
+        </receiver>
 
         <service
             android:name=".app.PhoneAccessibilityService"

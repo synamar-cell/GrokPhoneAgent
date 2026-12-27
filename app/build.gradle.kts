@@ -13,8 +13,8 @@ android {
         // are Android 11 (API 30) features.
         minSdk = 30
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7.1"
+        versionCode = 8
+        versionName = "0.7.2"
     }
 
     buildTypes {

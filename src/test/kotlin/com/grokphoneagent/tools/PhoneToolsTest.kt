@@ -1246,9 +1246,9 @@ fun main() {
         fun folder(pkg: String, label: String) =
             AppCategorizer.categorize(LauncherAppInfo(pkg, label))
         checkEquals(AppCategorizer.COMMUNICATION, folder("com.whatsapp", "WhatsApp"), "WhatsApp")
-        checkEquals(AppCategorizer.FINANCE, folder("com.sbi.lotusintouch", "YONO SBI"), "bank")
-        checkEquals(AppCategorizer.FINANCE, folder("net.one97.paytm", "Paytm"), "UPI/payments")
-        checkEquals(AppCategorizer.FINANCE, folder("com.phonepe.app", "PhonePe"), "PhonePe")
+        checkEquals(AppCategorizer.BANKS, folder("com.sbi.lotusintouch", "YONO SBI"), "bank")
+        checkEquals(AppCategorizer.UPI_CARDS, folder("net.one97.paytm", "Paytm"), "UPI/payments")
+        checkEquals(AppCategorizer.UPI_CARDS, folder("com.phonepe.app", "PhonePe"), "PhonePe")
         checkEquals(AppCategorizer.TRADING, folder("com.zerodha.kite3", "Kite"), "Zerodha/Kite")
         checkEquals(AppCategorizer.ASTROLOGY, folder("com.astrotalk", "Astrotalk"), "Astrotalk")
         checkEquals(AppCategorizer.VIDEO, folder("com.google.android.youtube", "YouTube"), "YouTube")
@@ -1277,7 +1277,7 @@ fun main() {
         checkEquals(0, audit.missing, "audit missing must be 0")
         check(audit.line().contains("Missing 0"), "audit line shows Missing 0: ${audit.line()}")
         check(grouped.keys.all { it in AppCategorizer.FOLDERS }, "only named folders used")
-        check(grouped.values.none { it.isEmpty() }, "empty folders hidden")
+        checkEquals(27, grouped.size, "all 27 groups keep stable positions")
     }
 
     test("Step 7: fallback only when no rule matches; system and category signals used") {
@@ -1301,7 +1301,7 @@ fun main() {
             "Android GAME category used when no keyword matches"
         )
         checkEquals(
-            AppCategorizer.TRAVEL,
+            AppCategorizer.CAB,
             AppCategorizer.categorize(
                 LauncherAppInfo("com.example.zqx", "Zqx Wobble", androidCategory = 6)
             ),
@@ -1346,18 +1346,39 @@ fun main() {
         }
     }
 
-    test("Step 7.1: 20 named folders, 9 per page, three folder pages") {
-        checkEquals(20, AppCategorizer.FOLDERS.size, "20 usage folders")
-        checkEquals(20, AppCategorizer.FOLDERS.toSet().size, "folder names unique")
-        checkEquals(1, AppCategorizer.pageCount(0), "no folders = one page")
-        checkEquals(1, AppCategorizer.pageCount(9), "9 folders = one page")
-        checkEquals(2, AppCategorizer.pageCount(18), "18 folders = two pages")
-        checkEquals(3, AppCategorizer.pageCount(20), "all 20 folders = three pages")
-        checkEquals(9, AppCategorizer.FOLDERS_PER_PAGE, "3x3 bigger cards")
+    test("Step 7.2: 27 groups, three 3x3 group pages, exact order") {
+        checkEquals(27, AppCategorizer.FOLDERS.size, "27 groups")
+        checkEquals(27, AppCategorizer.FOLDERS.toSet().size, "group names unique")
+        checkEquals(3, AppCategorizer.PAGE_GROUPS.size, "Daily/Life/Work pages")
         check(
-            AppCategorizer.FOLDERS.last() == AppCategorizer.OTHER,
-            "fallback folder listed last with count shown"
+            AppCategorizer.PAGE_GROUPS.all { it.size == 9 },
+            "9 cards per group page"
         )
+        checkEquals(
+            listOf(
+                "Communication", "Banks", "UPI & Cards",
+                "Trading", "Astrology & Vedic", "Social Media",
+                "Audio & Bhajan", "Video & OTT", "Shopping & Food"
+            ),
+            AppCategorizer.PAGE_GROUPS[0], "Page2 Daily order"
+        )
+        checkEquals(
+            listOf(
+                "Travel & Hotels", "Cab & Transport", "Health & Medicine",
+                "News Apps", "Photos & Camera", "AI Apps",
+                "Education & Reading", "Govt & ID", "Browsers & Utilities"
+            ),
+            AppCategorizer.PAGE_GROUPS[1], "Page3 Life order"
+        )
+        checkEquals(
+            listOf(
+                "Documents & PDF", "Notes & Office", "Work & Business",
+                "Loans & Insurance", "Home & Services", "Recipes & Kitchen",
+                "Games", "Development", "System & Other"
+            ),
+            AppCategorizer.PAGE_GROUPS[2], "Page4 Work order"
+        )
+        checkEquals(9, AppCategorizer.FOLDERS_PER_PAGE, "3x3 cards")
     }
 
     test("Step 7 regression: permanent delete disabled, REVIEW_REQUIRED no EXECUTE") {
@@ -1409,6 +1430,22 @@ fun main() {
             manifest.contains(".app.LauncherActivity"),
             "LauncherActivity still declared"
         )
+        // Step 7.2 WITHOUT launcher: no HOME category anywhere,
+        // no set-as-Home flow; widget provider declared instead.
+        check(
+            !manifest.contains("android.intent.category.HOME"),
+            "manifest has NO HOME category: vivo launcher stays default"
+        )
+        check(
+            manifest.contains(".app.GroupsWidgetProvider") &&
+                manifest.contains("android.appwidget.action.APPWIDGET_UPDATE") &&
+                manifest.contains("@xml/appwidget_saarthi_groups"),
+            "Saarthi Groups widget provider declared"
+        )
+        check(
+            manifest.contains("android:label=\"Saarthi Groups\""),
+            "groups entry label is Saarthi Groups"
+        )
         val buildGradle = readFirst(
             listOf("app/build.gradle.kts", "build.gradle.kts", "../app/build.gradle.kts")
         )
@@ -1442,12 +1479,12 @@ fun main() {
             Triple("com.google.android.gm", "Gmail", AppCategorizer.COMMUNICATION),
             Triple("com.truecaller", "Truecaller", AppCategorizer.COMMUNICATION),
             Triple("us.zoom.videomeetings", "Zoom", AppCategorizer.COMMUNICATION),
-            Triple("com.hdfcbank.mobilebanking", "HDFC Bank", AppCategorizer.FINANCE),
-            Triple("com.sbi.lotusintouch", "YONO SBI", AppCategorizer.FINANCE),
-            Triple("net.one97.paytm", "Paytm", AppCategorizer.FINANCE),
-            Triple("com.phonepe.app", "PhonePe", AppCategorizer.FINANCE),
-            Triple("com.google.android.apps.nbu.paisa.user", "Google Pay", AppCategorizer.FINANCE),
-            Triple("com.dreamplug.androidapp", "CRED", AppCategorizer.FINANCE),
+            Triple("com.hdfcbank.mobilebanking", "HDFC Bank", AppCategorizer.BANKS),
+            Triple("com.sbi.lotusintouch", "YONO SBI", AppCategorizer.BANKS),
+            Triple("net.one97.paytm", "Paytm", AppCategorizer.UPI_CARDS),
+            Triple("com.phonepe.app", "PhonePe", AppCategorizer.UPI_CARDS),
+            Triple("com.google.android.apps.nbu.paisa.user", "Google Pay", AppCategorizer.UPI_CARDS),
+            Triple("com.dreamplug.androidapp", "CRED", AppCategorizer.UPI_CARDS),
             Triple("com.zerodha.kite3", "Kite by Zerodha", AppCategorizer.TRADING),
             Triple("com.nextbillion.groww", "Groww", AppCategorizer.TRADING),
             Triple("in.upstox.app", "Upstox", AppCategorizer.TRADING),
@@ -1482,17 +1519,17 @@ fun main() {
             Triple("in.swiggy.android", "Swiggy", AppCategorizer.SHOPPING),
             Triple("com.grofers.customerapp", "Blinkit", AppCategorizer.SHOPPING),
             Triple("com.paytmmall", "Paytm Mall", AppCategorizer.SHOPPING),
-            Triple("cris.org.in.prs.ima", "IRCTC Rail Connect", AppCategorizer.TRAVEL),
+            Triple("cris.org.in.prs.ima", "IRCTC Rail Connect", AppCategorizer.CAB),
             Triple("com.makemytrip", "MakeMyTrip", AppCategorizer.TRAVEL),
-            Triple("com.ubercab", "Uber", AppCategorizer.TRAVEL),
-            Triple("com.olacabs.customer", "Ola", AppCategorizer.TRAVEL),
+            Triple("com.ubercab", "Uber", AppCategorizer.CAB),
+            Triple("com.olacabs.customer", "Ola", AppCategorizer.CAB),
             Triple("com.example.incredibleindia", "Incredible India", AppCategorizer.TRAVEL),
-            Triple("com.google.android.apps.maps", "Maps", AppCategorizer.TRAVEL),
+            Triple("com.google.android.apps.maps", "Maps", AppCategorizer.CAB),
             Triple("com.google.android.apps.photos", "Google Photos", AppCategorizer.PHOTOS),
             Triple("com.canva.editor", "Canva", AppCategorizer.PHOTOS),
             Triple("com.google.android.apps.docs", "Google Drive", AppCategorizer.DOCUMENTS),
-            Triple("com.digilocker.android", "DigiLocker", AppCategorizer.DOCUMENTS),
-            Triple("in.gov.umang.negd.g2c", "UMANG", AppCategorizer.DOCUMENTS),
+            Triple("com.digilocker.android", "DigiLocker", AppCategorizer.GOVT),
+            Triple("in.gov.umang.negd.g2c", "UMANG", AppCategorizer.GOVT),
             Triple("com.adobe.reader", "Adobe Acrobat PDF Reader", AppCategorizer.DOCUMENTS),
             Triple("com.example.news", "Telugu News Samachar", AppCategorizer.NEWS),
             Triple("com.tv9", "TV9 Telugu News", AppCategorizer.NEWS),
@@ -1556,12 +1593,12 @@ fun main() {
             "override wins"
         )
         checkEquals(
-            AppCategorizer.FINANCE,
+            AppCategorizer.UPI_CARDS,
             AppCategorizer.categorize(
                 LauncherAppInfo("com.example.zqx", "Zqx"),
                 mapOf("com.example.zqx" to "Finance & UPI")
             ),
-            "display-name override resolves to canonical"
+            "legacy override name maps to new group"
         )
         // Specific before generic.
         checkEquals(
@@ -1591,7 +1628,7 @@ fun main() {
             "label keyword before SOCIAL category"
         )
         checkEquals(
-            AppCategorizer.TRAVEL,
+            AppCategorizer.CAB,
             AppCategorizer.categorize(
                 LauncherAppInfo(
                     "com.example.zqx", "Train Booking",
@@ -1605,8 +1642,7 @@ fun main() {
             0 to AppCategorizer.GAMES, 1 to AppCategorizer.AUDIO,
             2 to AppCategorizer.VIDEO, 3 to AppCategorizer.PHOTOS,
             4 to AppCategorizer.SOCIAL, 5 to AppCategorizer.NEWS,
-            6 to AppCategorizer.TRAVEL, 7 to AppCategorizer.DOCUMENTS,
-            8 to AppCategorizer.UTILITIES
+            6 to AppCategorizer.CAB, 8 to AppCategorizer.UTILITIES
         )
         for ((category, expected) in byCategory) {
             checkEquals(
@@ -1620,6 +1656,18 @@ fun main() {
                 "android category $category"
             )
         }
+        // PRODUCTIVITY alone never means Documents (Step 7.2:
+        // broad category fallback caused Documents = 152).
+        checkEquals(
+            AppCategorizer.OTHER,
+            AppCategorizer.categorize(
+                LauncherAppInfo(
+                    "com.example.zqx", "Zqx Wobble",
+                    androidCategory = 7
+                )
+            ),
+            "PRODUCTIVITY category alone is not Documents"
+        )
         // Short display names, canonical identity unchanged.
         checkEquals(
             "Astrology & Vedic",
@@ -1646,7 +1694,7 @@ fun main() {
         )
         check(text.contains("Missing 0"), "audit text missing 0")
         check(
-            text.contains("Communication (Communication & Calls) — 1 apps"),
+            text.contains("Communication — 1 apps"),
             "audit folder header with count"
         )
         check(
@@ -1657,9 +1705,14 @@ fun main() {
             text.contains("Other Apps") && text.contains("Zqx Wobble"),
             "audit Other complete"
         )
+        check(
+            text.contains("Documents & PDF: 0") &&
+                text.contains("Other (inside System & Other): 1"),
+            "audit shows Documents and Other counts"
+        )
         checkEquals(
-            20, text.lines().count { it.contains(" — ") && it.endsWith(" apps") },
-            "audit lists all 20 folders"
+            28, text.lines().count { it.contains(" — ") && it.endsWith(" apps") },
+            "audit lists all 27 groups plus complete Other list"
         )
     }
 
@@ -1768,6 +1821,152 @@ fun main() {
         } finally {
             f.cleanup()
         }
+    }
+
+
+    test("Step 7.2: every named regroup example, narrow Documents, counts") {
+        val samples = listOf(
+            Triple("com.example.stoxkart", "Stoxkart", AppCategorizer.TRADING),
+            Triple("com.example.tradebazaar", "Trade Bazaar", AppCategorizer.TRADING),
+            Triple("com.example.tradetron", "Tradetron", AppCategorizer.TRADING),
+            Triple("com.example.tribe", "Tribe", AppCategorizer.TRADING),
+            Triple("com.example.univest", "Univest", AppCategorizer.TRADING),
+            Triple("com.example.wintwealth", "Wint Wealth", AppCategorizer.TRADING),
+            Triple("com.example.zavo", "Zavo", AppCategorizer.LOANS),
+            Triple("com.example.genspark", "Genspark", AppCategorizer.AI),
+            Triple("com.example.gamma", "Gamma", AppCategorizer.AI),
+            Triple("com.example.kimi", "Kimi", AppCategorizer.AI),
+            Triple("com.example.manus", "Manus", AppCategorizer.AI),
+            Triple("com.example.miviai", "Mivi AI", AppCategorizer.AI),
+            Triple("com.example.qwen", "Qwen", AppCategorizer.AI),
+            Triple("com.example.roar", "Roar", AppCategorizer.AI),
+            Triple("com.example.maadhaar", "mAadhaar", AppCategorizer.GOVT),
+            Triple("com.example.mygov", "MyGov", AppCategorizer.GOVT),
+            Triple("com.example.mypan", "MyPAN", AppCategorizer.GOVT),
+            Triple("com.example.umang", "UMANG", AppCategorizer.GOVT),
+            Triple("com.example.digilocker", "DigiLocker", AppCategorizer.GOVT),
+            Triple("com.example.ecourts", "eCourts", AppCategorizer.GOVT),
+            Triple("com.example.nextgenparivahan", "NextGen Parivahan", AppCategorizer.GOVT),
+            Triple("com.example.voterhelpline", "Voter Helpline", AppCategorizer.GOVT),
+            Triple("com.example.meeseva", "MeeSeva", AppCategorizer.GOVT),
+            Triple("com.example.tgspdcl", "TGSPDCL", AppCategorizer.GOVT),
+            Triple("com.example.skyscanner", "Skyscanner", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.longdrivecars", "Long Drive Cars", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.spicejet", "SpiceJet", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.trivago", "Trivago", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.easemytrip", "EaseMyTrip", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.bharatyatra", "BharatYatra", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.bookmyshow", "BookMyShow", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.justickets", "Justickets", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.pvrinox", "PVR INOX", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.ticketnew", "TicketNew", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.packinglist", "Packing List", AppCategorizer.TRAVEL_HOTELS),
+            Triple("com.example.patanjali", "Patanjali", AppCategorizer.HEALTH),
+            Triple("com.example.fitelo", "Fitelo", AppCategorizer.HEALTH),
+            Triple("com.example.heartrate", "Heart Rate", AppCategorizer.HEALTH),
+            Triple("com.example.homeo", "Homeo", AppCategorizer.HEALTH),
+            Triple("com.example.hqr", "HQR", AppCategorizer.HEALTH),
+            Triple("com.example.indianjadibooti", "Indian Jadibooti", AppCategorizer.HEALTH),
+            Triple("com.example.janaushadhi", "Jan Aushadhi", AppCategorizer.HEALTH),
+            Triple("com.example.medlife", "Medlife", AppCategorizer.HEALTH),
+            Triple("com.example.mycure", "MY CURE", AppCategorizer.HEALTH),
+            Triple("com.example.noisefit", "NoiseFit", AppCategorizer.HEALTH),
+            Triple("com.example.oklifecare", "Ok Life Care", AppCategorizer.HEALTH),
+            Triple("com.example.peaklife", "PeakLife", AppCategorizer.HEALTH),
+            Triple("com.example.pratilipi", "Pratilipi", AppCategorizer.EDUCATION),
+            Triple("com.example.todoist", "Todoist", AppCategorizer.NOTES),
+            Triple("com.example.notion", "Notion", AppCategorizer.NOTES),
+            Triple("com.example.obsidian", "Obsidian", AppCategorizer.NOTES),
+            Triple("com.example.keepnotes", "Keep Notes", AppCategorizer.NOTES),
+            Triple("com.example.notebook", "Notebook", AppCategorizer.NOTES),
+            Triple("com.example.notes", "Notes", AppCategorizer.NOTES),
+            Triple("com.example.fedex", "FedEx", AppCategorizer.WORK),
+            Triple("com.example.delhivery", "Delhivery", AppCategorizer.WORK),
+            Triple("com.example.tclhome", "TCL Home", AppCategorizer.HOME_SERVICES),
+            Triple("com.example.miracast", "Miracast", AppCategorizer.HOME_SERVICES),
+            Triple("com.example.ather", "Ather", AppCategorizer.CAB),
+            Triple("com.example.bharattaxi", "Bharat Taxi", AppCategorizer.CAB),
+            Triple("com.example.cardekho", "CarDekho", AppCategorizer.CAB),
+            Triple("com.example.bikedekho", "BikeDekho", AppCategorizer.CAB),
+            Triple("com.example.driveu", "DriveU", AppCategorizer.CAB),
+            Triple("com.example.gomechanic", "Gomechanic", AppCategorizer.CAB),
+            Triple("com.example.park", "Park+", AppCategorizer.CAB),
+            Triple("com.example.railone", "RailOne", AppCategorizer.CAB),
+            Triple("com.example.railmadad", "Rail Madad", AppCategorizer.CAB),
+            Triple("com.example.tsavaari", "TSavaari", AppCategorizer.CAB),
+            Triple("com.example.toracabs", "Tora Cabs", AppCategorizer.CAB),
+            Triple("com.example.revv", "Revv", AppCategorizer.CAB),
+            Triple("com.example.savaari", "Savaari", AppCategorizer.CAB),
+            Triple("com.example.discovery", "discovery+", AppCategorizer.VIDEO),
+            Triple("com.example.dramabox", "DramaBox", AppCategorizer.VIDEO),
+            Triple("com.example.flixfox", "FlixFox", AppCategorizer.VIDEO),
+            Triple("com.example.jojo", "JOJO", AppCategorizer.VIDEO),
+            Triple("com.example.lionsgateplay", "Lionsgate Play", AppCategorizer.VIDEO),
+            Triple("com.example.livmobile", "LivMobile", AppCategorizer.VIDEO),
+            Triple("com.example.ottplay", "OTTplay", AppCategorizer.VIDEO),
+            Triple("com.example.quicktv", "QuickTV", AppCategorizer.VIDEO),
+            Triple("com.example.vanced", "Vanced", AppCategorizer.VIDEO),
+            Triple("com.example.vega", "Vega", AppCategorizer.VIDEO),
+            Triple("com.example.zee5", "Zee5", AppCategorizer.VIDEO),
+            Triple("com.example.hebbarskitchen", "Hebbars Kitchen", AppCategorizer.RECIPES),
+            Triple("com.example.hindirecipes", "Hindi Recipes", AppCategorizer.RECIPES),
+            Triple("com.example.kannammacooks", "Kannamma Cooks", AppCategorizer.RECIPES),
+            Triple("com.example.rajshrifood", "Rajshri Food", AppCategorizer.RECIPES),
+            Triple("com.example.skrecipes", "sk_recipes", AppCategorizer.RECIPES),
+            Triple("com.example.tadka", "Tadka", AppCategorizer.RECIPES),
+            Triple("com.example.yumrecipes", "Yum Recipes", AppCategorizer.RECIPES),
+            Triple("com.example.wonderchef", "Wonderchef", AppCategorizer.RECIPES),
+            Triple("com.example.ttdevasthanams", "TTDEVASTHANAMS", AppCategorizer.ASTROLOGY),
+            Triple("com.example.rajved", "Rajved", AppCategorizer.ASTROLOGY),
+            Triple("com.example.shanticlub", "Shanti Club", AppCategorizer.ASTROLOGY),
+            Triple("com.example.twilight", "Twilight", AppCategorizer.BROWSERS_UTILITIES),
+            Triple("com.example.turboscan", "TurboScan", AppCategorizer.DOCUMENTS),
+            Triple("com.example.rar", "RAR", AppCategorizer.DOCUMENTS),
+            Triple("com.example.zipextractor", "ZIP Extractor", AppCategorizer.DOCUMENTS),
+            Triple("com.example.dropbox", "Dropbox", AppCategorizer.DOCUMENTS),
+            Triple("com.example.googlesheets", "Google Sheets", AppCategorizer.DOCUMENTS),
+            Triple("com.example.googleslides", "Google Slides", AppCategorizer.DOCUMENTS),
+            Triple("com.example.microsoftword", "Microsoft Word", AppCategorizer.DOCUMENTS),
+        )
+        check(samples.size >= 90, "90+ named examples: ${samples.size}")
+        for ((pkg, label, expected) in samples) {
+            checkEquals(
+                expected,
+                AppCategorizer.categorize(LauncherAppInfo(pkg, label)),
+                "Step 7.2 $label"
+            )
+        }
+        // Documents narrow: productivity-ish apps are not Documents.
+        for (label in listOf("Todoist", "Notion", "Gamma", "FedEx", "MyGov")) {
+            check(
+                AppCategorizer.categorize(
+                    LauncherAppInfo("com.example.x", label, androidCategory = 7)
+                ) != AppCategorizer.DOCUMENTS,
+                "$label with PRODUCTIVITY category is not Documents"
+            )
+        }
+        // Counts logic: exactly once in group pages, Missing 0,
+        // Other list separate, Documents only from narrow rules.
+        val infos = samples.map { (pkg, label, _) ->
+            LauncherAppInfo(pkg, label)
+        } + LauncherAppInfo("com.example.zqx", "Zqx Wobble")
+        val grouped = AppCategorizer.categorizeAll(infos)
+        checkEquals(27, grouped.size, "27 groups incl. empty positions")
+        checkEquals(infos.size, grouped.values.sumOf { it.size },
+            "every app exactly once in group pages")
+        checkEquals(0, AppCategorizer.audit(infos).missing, "Missing 0")
+        checkEquals(1, AppCategorizer.otherApps(infos).size,
+            "only the unknown app is Other")
+        check(
+            grouped.getValue(AppCategorizer.SYSTEM_OTHER)
+                .any { it.label == "Zqx Wobble" },
+            "Other shown inside System & Other card"
+        )
+        val audit = AppCategorizer.auditText(infos)
+        check(audit.contains("Other Apps - Check & Move (complete list) — 1 apps"),
+            "audit Other list complete")
+        check(audit.contains("Documents & PDF — 7 apps"),
+            "audit Documents count narrow")
     }
 
     println("----")

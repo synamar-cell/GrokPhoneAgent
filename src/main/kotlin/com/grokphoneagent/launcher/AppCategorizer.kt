@@ -1,36 +1,32 @@
 package com.grokphoneagent.launcher
 
 /**
- * Step 7/7.1 Launcher Mode — pure-Kotlin app categorization.
+ * Step 7.2 regroup — pure-Kotlin app categorization into 27 close
+ * usage groups on three group pages (Daily / Life / Work), 3x3
+ * cards each, stable positions (empty groups keep their card).
  *
- * Every launcher app is placed in exactly one named usage folder;
- * no app is ever dropped. Priority (Step 7.1):
- *   1. manual override (user moved the app; persisted in shared
- *      storage, see [FolderOverrideStore])
- *   2. exact package dictionary (known apps, browsers, own app)
- *   3. label keyword rules (specific phrases before generic words)
- *   4. package keyword rules (same dictionary on package tokens)
- *   5. Android app category (ApplicationInfo.category, every
- *      constant mapped; CATEGORY_UNDEFINED falls through)
- *   6. system apps with no other signal -> System Apps
- *   7. fallback -> Other Apps - Check & Move (count shown)
+ * Priority: manual override > exact package > specific label
+ * phrases > label keywords > package keywords > Android category
+ * > system > Other fallback. Every launchable app appears exactly
+ * once in the group pages; System & Other combines system apps and
+ * the Other fallback, and the audit lists Other separately.
  *
- * Keyword matching is token based to avoid substring false
- * positives that inflated folders on device ("pay" inside other
- * words, "share" inside ShareChat, "tv"/"mx"/"x" fragments):
- * short/ambiguous keywords match whole tokens only, longer ones
- * also match token prefixes (bank -> banking) and, for distinctive
- * words of 7+ letters, substrings of a package segment
- * (incredibleindia -> incredible).
+ * Step 7.2 close-examination fix: the broad Android category
+ * fallback that put 152 apps in Documents is removed.
+ * CATEGORY_PRODUCTIVITY alone NEVER means Documents (it maps to
+ * nothing and falls through). Documents is narrow only: PDF,
+ * scanner, Drive, Dropbox, Docs, Sheets, Slides, Word, Files,
+ * File Manager, RAR/ZIP, TurboScan.
  *
- * Canonical folder names are the stored identity (overrides file);
- * [displayName] gives the short card label. Overrides written with
- * either name are honoured.
+ * Keyword matching is token based (short/ambiguous words whole
+ * token only; longer words prefix; distinctive 7+ letter words
+ * may match inside a glued token/segment, e.g. ttdevasthanams).
+ * Old (Step 7/7.1) folder names in the overrides file are mapped
+ * to the new groups by [canonicalFolder].
  *
- * No Android dependency: unit-testable with kotlinc alone. Android
- * category ints mirror ApplicationInfo: UNDEFINED=-1, GAME=0,
- * AUDIO=1, VIDEO=2, IMAGE=3, SOCIAL=4, NEWS=5, MAPS=6,
- * PRODUCTIVITY=7, ACCESSIBILITY=8.
+ * No Android dependency. Category ints mirror ApplicationInfo:
+ * UNDEFINED=-1, GAME=0, AUDIO=1, VIDEO=2, IMAGE=3, SOCIAL=4,
+ * NEWS=5, MAPS=6, PRODUCTIVITY=7, ACCESSIBILITY=8.
  */
 data class LauncherAppInfo(
     val packageName: String,
@@ -42,85 +38,116 @@ data class LauncherAppInfo(
 
 object AppCategorizer {
 
-    const val COMMUNICATION = "Communication & Calls"
-    const val FINANCE = "Finance, Bank & UPI"
-    const val TRADING = "Trading & Stocks"
-    const val ASTROLOGY = "Astrology, Panchang & Vedic"
+    // Page 2 — Daily Groups
+    const val COMMUNICATION = "Communication"
+    const val BANKS = "Banks"
+    const val UPI_CARDS = "UPI & Cards"
+    const val TRADING = "Trading"
+    const val ASTROLOGY = "Astrology & Vedic"
     const val SOCIAL = "Social Media"
-    const val AUDIO = "Audio, Music & Bhajan"
-    const val VIDEO = "Video, OTT & Movies"
-    const val AI = "AI Apps"
-    const val SHOPPING = "Shopping & Food Delivery"
-    const val TRAVEL = "Travel, Maps & Transport"
+    const val AUDIO = "Audio & Bhajan"
+    const val VIDEO = "Video & OTT"
+    const val SHOPPING = "Shopping & Food"
+
+    // Page 3 — Life Groups
+    const val TRAVEL_HOTELS = "Travel & Hotels"
+    const val CAB = "Cab & Transport"
+    const val HEALTH = "Health & Medicine"
+    const val NEWS_APPS = "News Apps"
     const val PHOTOS = "Photos & Camera"
-    const val DOCUMENTS = "Documents, PDF & Files"
-    const val NEWS = "News & Reading"
-    const val HEALTH = "Health & Fitness"
-    const val EDUCATION = "Education & Learning"
-    const val UTILITIES = "Utilities & Phone Tools"
-    const val DEVELOPMENT = "Development, GitHub & Coding"
+    const val AI = "AI Apps"
+    const val EDUCATION = "Education & Reading"
+    const val GOVT = "Govt & ID"
+    const val BROWSERS_UTILITIES = "Browsers & Utilities"
+
+    // Page 4 — Work Groups
+    const val DOCUMENTS = "Documents & PDF"
+    const val NOTES = "Notes & Office"
+    const val WORK = "Work & Business"
+    const val LOANS = "Loans & Insurance"
+    const val HOME_SERVICES = "Home & Services"
+    const val RECIPES = "Recipes & Kitchen"
     const val GAMES = "Games"
-    const val SYSTEM = "System Apps"
+    const val DEVELOPMENT = "Development"
+    const val SYSTEM_OTHER = "System & Other"
+
+    /** Internal fallback identity; shown inside System & Other. */
     const val OTHER = "Other Apps - Check & Move"
+    const val SYSTEM = SYSTEM_OTHER
 
-    /** Display order on the launcher pages. Empty folders are hidden. */
-    val FOLDERS: List<String> = listOf(
-        COMMUNICATION, FINANCE, TRADING, ASTROLOGY,
-        SOCIAL, AUDIO, VIDEO, AI,
-        SHOPPING, TRAVEL, PHOTOS, DOCUMENTS,
-        NEWS, HEALTH, EDUCATION, UTILITIES,
-        DEVELOPMENT, GAMES, SYSTEM, OTHER
+    // Back-compat aliases for older callers/tests.
+    const val TRAVEL = TRAVEL_HOTELS
+    const val NEWS = NEWS_APPS
+    const val UTILITIES = BROWSERS_UTILITIES
+
+    /** Three group pages, 3x3, exact user order (Step 7.2). */
+    val PAGE_GROUPS: List<List<String>> = listOf(
+        listOf(
+            COMMUNICATION, BANKS, UPI_CARDS,
+            TRADING, ASTROLOGY, SOCIAL,
+            AUDIO, VIDEO, SHOPPING
+        ),
+        listOf(
+            TRAVEL_HOTELS, CAB, HEALTH,
+            NEWS_APPS, PHOTOS, AI,
+            EDUCATION, GOVT, BROWSERS_UTILITIES
+        ),
+        listOf(
+            DOCUMENTS, NOTES, WORK,
+            LOANS, HOME_SERVICES, RECIPES,
+            GAMES, DEVELOPMENT, SYSTEM_OTHER
+        )
     )
 
-    /** Short card labels (Step 7.1): full name visible, never cut. */
-    private val DISPLAY_NAMES: Map<String, String> = mapOf(
-        COMMUNICATION to "Communication",
-        FINANCE to "Finance & UPI",
-        TRADING to "Trading",
-        ASTROLOGY to "Astrology & Vedic",
-        SOCIAL to "Social Media",
-        AUDIO to "Audio & Bhajan",
-        VIDEO to "Video & OTT",
-        AI to "AI Apps",
-        SHOPPING to "Shopping & Food",
-        TRAVEL to "Travel & Maps",
-        PHOTOS to "Photos",
-        DOCUMENTS to "Documents & PDF",
-        NEWS to "News",
-        HEALTH to "Health",
-        EDUCATION to "Education",
-        UTILITIES to "Utilities",
-        DEVELOPMENT to "Development",
-        GAMES to "Games",
-        SYSTEM to "System",
-        OTHER to "Other Apps"
-    )
+    /** All 27 groups in page order. */
+    val FOLDERS: List<String> = PAGE_GROUPS.flatten()
 
-    fun displayName(folder: String): String = DISPLAY_NAMES[folder] ?: folder
-
-    /** Canonical folder for a stored name (canonical or display). */
-    fun canonicalFolder(name: String): String? = when {
-        name in FOLDERS -> name
-        else -> DISPLAY_NAMES.entries.firstOrNull { it.value == name }?.key
-    }
-
-    /**
-     * 3 columns x 3 rows = 9 bigger folder cards per page
-     * (Step 7.1 final layout): Page 0 News, Page 1 daily folders
-     * (Home), Page 2, Page 3 remaining + System + Other.
-     */
     const val FOLDERS_PER_PAGE = 9
 
     fun pageCount(nonEmptyFolderCount: Int): Int =
         if (nonEmptyFolderCount <= 0) 1
         else (nonEmptyFolderCount + FOLDERS_PER_PAGE - 1) / FOLDERS_PER_PAGE
 
-    /**
-     * Exact packages we are sure of. Browsers are Utilities, never
-     * Social, whatever their declared category says.
-     */
+    /** Group names are already short/full: display = canonical. */
+    fun displayName(folder: String): String =
+        if (folder == OTHER) "Other Apps" else folder
+
+    /** Old Step 7/7.1 stored names -> Step 7.2 groups. */
+    private val LEGACY_NAMES: Map<String, String> = mapOf(
+        "Communication & Calls" to COMMUNICATION,
+        "Finance, Bank & UPI" to UPI_CARDS,
+        "Finance & UPI" to UPI_CARDS,
+        "Trading & Stocks" to TRADING,
+        "Astrology, Panchang & Vedic" to ASTROLOGY,
+        "Audio, Music & Bhajan" to AUDIO,
+        "Video, OTT & Movies" to VIDEO,
+        "Shopping & Food Delivery" to SHOPPING,
+        "Travel, Maps & Transport" to TRAVEL_HOTELS,
+        "Travel & Maps" to TRAVEL_HOTELS,
+        "Photos" to PHOTOS,
+        "Documents, PDF & Files" to DOCUMENTS,
+        "News & Reading" to NEWS_APPS,
+        "News" to NEWS_APPS,
+        "Health & Fitness" to HEALTH,
+        "Health" to HEALTH,
+        "Education & Learning" to EDUCATION,
+        "Education" to EDUCATION,
+        "Utilities & Phone Tools" to BROWSERS_UTILITIES,
+        "Utilities" to BROWSERS_UTILITIES,
+        "Development, GitHub & Coding" to DEVELOPMENT,
+        "System Apps" to SYSTEM_OTHER,
+        "System" to SYSTEM_OTHER,
+        "Other Apps" to OTHER
+    )
+
+    /** Canonical group for a stored name (new, legacy, or Other). */
+    fun canonicalFolder(name: String): String? = when {
+        name in FOLDERS || name == OTHER -> name
+        else -> LEGACY_NAMES[name]
+    }
+
     private val EXACT_PACKAGES: Map<String, String> = mapOf(
-        "com.grokphoneagent" to UTILITIES,
+        "com.grokphoneagent" to BROWSERS_UTILITIES,
         "com.whatsapp" to COMMUNICATION,
         "com.whatsapp.w4b" to COMMUNICATION,
         "org.telegram.messenger" to COMMUNICATION,
@@ -141,120 +168,162 @@ object AppCategorizer {
         "com.snapchat.android" to SOCIAL,
         "com.reddit.frontpage" to SOCIAL,
         "com.pinterest" to SOCIAL,
-        "com.android.chrome" to UTILITIES,
-        "org.mozilla.firefox" to UTILITIES,
-        "com.brave.browser" to UTILITIES,
-        "com.opera.browser" to UTILITIES,
-        "com.opera.mini.native" to UTILITIES,
-        "com.microsoft.emmx" to UTILITIES,
+        "com.android.chrome" to BROWSERS_UTILITIES,
+        "org.mozilla.firefox" to BROWSERS_UTILITIES,
+        "com.brave.browser" to BROWSERS_UTILITIES,
+        "com.opera.browser" to BROWSERS_UTILITIES,
+        "com.opera.mini.native" to BROWSERS_UTILITIES,
+        "com.microsoft.emmx" to BROWSERS_UTILITIES,
         "com.google.android.youtube" to VIDEO,
         "com.google.android.apps.youtube.music" to AUDIO,
         "com.spotify.music" to AUDIO,
         "com.netflix.mediaclient" to VIDEO,
         "in.startv.hotstar" to VIDEO,
         "com.amazon.avod.thirdpartyclient" to VIDEO,
-        "com.google.android.apps.maps" to TRAVEL,
+        "com.google.android.apps.maps" to CAB,
         "com.google.android.apps.photos" to PHOTOS,
         "com.google.android.apps.docs" to DOCUMENTS,
         "com.google.android.apps.docs.editors.docs" to DOCUMENTS,
         "com.google.android.apps.docs.editors.sheets" to DOCUMENTS,
-        "com.google.android.apps.nbu.paisa.user" to FINANCE,
-        "net.one97.paytm" to FINANCE,
+        "com.google.android.apps.docs.editors.slides" to DOCUMENTS,
+        "com.google.android.apps.nbu.paisa.user" to UPI_CARDS,
+        "net.one97.paytm" to UPI_CARDS,
         "com.paytmmall" to SHOPPING,
-        "com.phonepe.app" to FINANCE,
-        "in.org.npci.upiapp" to FINANCE,
+        "com.phonepe.app" to UPI_CARDS,
+        "in.org.npci.upiapp" to UPI_CARDS,
         "com.zerodha.kite3" to TRADING,
         "com.amazon.mshop.android.shopping" to SHOPPING,
         "com.flipkart.android" to SHOPPING,
         "in.swiggy.android" to SHOPPING,
         "com.application.zomato" to SHOPPING,
-        "com.ubercab" to TRAVEL,
-        "com.olacabs.customer" to TRAVEL,
-        "cris.org.in.prs.ima" to TRAVEL,
+        "com.ubercab" to CAB,
+        "com.olacabs.customer" to CAB,
+        "cris.org.in.prs.ima" to CAB,
         "com.openai.chatgpt" to AI,
         "com.google.android.apps.bard" to AI,
         "com.anthropic.claude" to AI,
         "ai.perplexity.app.android" to AI,
         "com.microsoft.copilot" to AI,
-        "com.digilocker.android" to DOCUMENTS,
-        "in.gov.uidai.mAadhaarPlus" to DOCUMENTS,
-        "com.github.android" to DEVELOPMENT
+        "com.digilocker.android" to GOVT,
+        "in.gov.uidai.mAadhaarPlus" to GOVT,
+        "in.gov.umang.negd.g2c" to GOVT,
+        "com.github.android" to DEVELOPMENT,
+        "com.android.vending" to BROWSERS_UTILITIES
     )
 
     /**
-     * Specific phrases first, before any generic keyword: Paytm
-     * Mall is Shopping (not Finance), YouTube Music is Audio (not
-     * Video), Google Pay is Finance, Incredible India is Travel,
-     * Plantix is Health, bhajan-with-audio-words is Audio while
-     * mantra/sadhana/temple practice is Astrology.
-     * Matched against the normalized label, then package text.
+     * Specific phrases / named apps first (Step 7.2 video-proof
+     * examples), before generic keywords. Matched on label, then
+     * package text.
      */
     private val SPECIFIC_PHRASES: List<Pair<String, List<String>>> = listOf(
         SHOPPING to listOf("paytm mall", "amazon shopping", "tata neu"),
         AUDIO to listOf(
             "youtube music", "amazon music", "jio saavn", "jiosaavn",
             "bhajan audio", "devotional songs", "bhajan songs",
-            "hanuman chalisa", "aarti", "chalisa", "stotra",
-            "devotional music", "bhakti songs"
+            "hanuman chalisa", "devotional music", "bhakti songs"
         ),
-        FINANCE to listOf(
-            "google pay", "amazon pay", "paytm bank", "paytm upi",
-            "bhim upi", "sbi yono", "yono sbi", "income tax", "itr filing"
+        UPI_CARDS to listOf(
+            "google pay", "amazon pay", "bhim upi", "credit card",
+            "debit card", "paytm upi", "paytm wallet"
+        ),
+        BANKS to listOf(
+            "paytm bank", "sbi yono", "yono sbi", "hdfc bank",
+            "icici bank", "axis bank", "kotak bank", "canara bank",
+            "union bank", "indian bank", "yes bank", "federal bank",
+            "bandhan bank", "idfc first", "au small finance"
+        ),
+        LOANS to listOf(
+            "hdfc life", "icici prudential", "sbi life", "max life",
+            "bajaj finance", "bajaj finserv", "tata capital",
+            "personal loan", "home loan", "gold loan", "car loan",
+            "life insurance", "health insurance", "motor insurance"
         ),
         TRADING to listOf(
             "paytm money", "icici direct", "hdfc securities",
             "axis direct", "kotak securities", "share market",
-            "stock market",         ),
+            "stock market", "trade bazaar", "wint wealth"
+        ),
         VIDEO to listOf(
             "prime video", "amazon prime", "jio cinema", "jiocinema",
-            "mx player", "video editor", "airtel xstream", "tata play"
+            "mx player", "video editor", "airtel xstream", "tata play",
+            "lionsgate play", "discovery plus"
         ),
-        TRAVEL to listOf(
-            "incredible india", "google maps", "make my trip",
-            "makemytrip", "train booking", "flight booking",
-            "hotel booking", "bus booking"
+        TRAVEL_HOTELS to listOf(
+            "incredible india", "make my trip", "makemytrip",
+            "flight booking", "hotel booking", "long drive cars",
+            "packing list", "bookmyshow", "book my show"
+        ),
+        CAB to listOf(
+            "google maps", "train booking", "bus booking",
+            "bharat taxi", "tora cabs", "rail madad", "where is my train"
         ),
         HEALTH to listOf(
             "plantix", "apollo pharmacy", "apollo 24", "tata 1mg",
-            "crop doctor", "plant doctor", "agriculture"
+            "crop doctor", "plant doctor", "heart rate", "ok life care",
+            "jan aushadhi", "indian jadibooti", "my cure"
         ),
+        GOVT to listOf(
+            "digi locker", "digilocker", "m aadhaar", "maadhaar",
+            "nextgen parivahan", "voter helpline", "my gov", "mygov",
+            "my pan", "mypan"
+        ),
+        NOTES to listOf("keep notes", "google keep"),
         DOCUMENTS to listOf(
             "google drive", "google docs", "google sheets",
-            "google slides", "digi locker", "digilocker", "m aadhaar",
-            "maadhaar", "aadhaar", "aadhar"
+            "google slides", "file manager", "files by google"
         ),
-        PHOTOS to listOf("google photos", "photo editor", "video to photo"),
-        NEWS to listOf("google news", "aaj tak", "tv9", "etv", "abp news"),
-        COMMUNICATION to listOf(
-            "google meet", "video call", "whatsapp business"
+        RECIPES to listOf(
+            "hebbars kitchen", "hindi recipes", "kannamma cooks",
+            "rajshri food", "yum recipes", "sk recipes"
         ),
-        AI to listOf(
-            "meta ai", "ai chat", "ai photo", "ai video", "ai image",
-            "chat gpt", "chatgpt"
+        HOME_SERVICES to listOf(
+            "tcl home", "urban company", "smart home", "home services"
         ),
         ASTROLOGY to listOf(
             "daily panchang", "hindu calendar", "panchang calendar",
-            "kundli matching", "janam kundli", "birth chart"
+            "kundli matching", "janam kundli", "birth chart",
+            "shanti club"
+        ),
+        PHOTOS to listOf("google photos", "photo editor"),
+        NEWS_APPS to listOf("google news", "aaj tak"),
+        COMMUNICATION to listOf("google meet", "video call", "whatsapp business"),
+        AI to listOf(
+            "meta ai", "ai chat", "ai photo", "ai video", "ai image",
+            "chat gpt", "mivi ai"
         )
     )
 
-    /**
-     * Generic keyword dictionary in folder-priority order. Applied
-     * to label tokens first, then package tokens. Ambiguous short
-     * words are in [EXACT_ONLY] and match whole tokens only.
-     */
+    /** Generic dictionary in priority order. */
     private val RULES: List<Pair<String, List<String>>> = listOf(
         ASTROLOGY to listOf(
             "astrotalk", "astrology", "astro", "jyotish", "kundli",
             "panchang", "horoscope", "vedic", "vastu", "tarot",
             "numerology", "rashifal", "muhurta", "sadhana", "mantra",
-            "temple", "devotional", "bhajan", "drik", "nakshatra",
-            "tithi", "zodiac", "palmistry", "feng", "shubh", "graha",
-            "navagraha", "remedies", "jyotirlinga", "darshan", "puja",
+            "temple", "devasthanam", "ttdevasthanams", "rajved",
+            "devotional", "bhajan", "drik", "nakshatra", "tithi",
+            "zodiac", "palmistry", "navagraha", "darshan", "puja",
             "pooja", "aarti", "chalisa", "stotra", "satsang", "gita",
             "ramayana", "mahabharata", "upanishad", "shloka", "sloka",
             "vishnu", "shiva", "hanuman", "ganesh", "lakshmi", "durga",
-            "krishna", "sai baba", "iskcon", "sadhguru", "isha"
+            "krishna", "sai baba", "iskcon", "sadhguru", "isha",
+            "shubh", "graha", "remedies", "jyotirlinga", "feng"
+        ),
+        RECIPES to listOf(
+            "recipes", "recipe", "kitchen", "cooking", "cookbook",
+            "hebbars", "kannamma", "rajshri", "tadka", "wonderchef",
+            "chef", "baking", "veg recipes", "food recipes",
+            "indian recipes", "cookpad", "tarla", "sanjeev kapoor",
+            "vahchef", "ranveer brar", "kunal kapur"
+        ),
+        AI to listOf(
+            "chatgpt", "openai", "gemini", "claude", "copilot",
+            "perplexity", "grok", "chatbot", "deepseek", "bard",
+            "genspark", "gamma", "kimi", "manus", "mivi", "qwen",
+            "roar", "midjourney", "stable diffusion", "ai assistant",
+            "ai writer", "ai generator", "photo ai", "face swap",
+            "faceswap", "remini", "lensa", "character ai", "poe",
+            "huggingface", "ollama", "mistral", "llama", "grok ai"
         ),
         TRADING to listOf(
             "zerodha", "kite", "groww", "upstox", "angelone", "angel",
@@ -263,62 +332,194 @@ object AppCategorizer {
             "commodity", "motilal", "oswal", "fyers", "5paisa",
             "aliceblue", "icicidirect", "securities", "broker", "nifty",
             "sensex", "intraday", "futures", "portfolio", "invest",
-            "investment", "ipo", "dividend", "forex",
-            "crypto", "bitcoin", "coinswitch", "wazirx", "coindcx",
-            "smallcase", "tickertape", "trendlyne", "moneycontrol",
-            "etmarkets", "markets"
+            "investment", "ipo", "dividend", "forex", "crypto",
+            "bitcoin", "coinswitch", "wazirx", "coindcx", "smallcase",
+            "tickertape", "trendlyne", "moneycontrol", "etmarkets",
+            "markets", "stoxkart", "tradetron", "tribe", "univest",
+            "wint", "wealth", "small case", "mutual fund", "sip",
+            "kuvera", "et money", "paytm money"
         ),
-        AI to listOf(
-            "chatgpt", "openai", "gemini", "claude", "copilot",
-            "perplexity", "grok", "chatbot", "deepseek", "bard",
-            "midjourney", "stable diffusion", "ai assistant",
-            "ai writer", "ai generator", "photo ai", "face swap",
-            "faceswap", "remini", "lensa", "character ai", "poe"
+        LOANS to listOf(
+            "loan", "loans", "insurance", "credit", "zavo", "navi",
+            "kreditbee", "moneyview", "earlysalary", "paisabazaar",
+            "bankbazaar", "policybazaar", "acko", "lic", "emi",
+            "bajaj", "fincorp", "finserv", "lending", "borrow",
+            "kredit", "slice credit", "mpokket", "fibe", "kissht",
+            "stashfin", "moneytap", "flexmoney", "pay later",
+            "bnpl", "gold loan", "instant loan", "cash loan",
+            "digit insurance", "go digit", "tata aig", "hdfc ergo",
+            "icici lombard", "star health", "niva bupa", "care health"
         ),
-        SHOPPING to listOf(
-            "amazon", "flipkart", "meesho", "myntra", "ajio",
-            "bigbasket", "blinkit", "zepto", "swiggy", "zomato",
-            "dunzo", "mall", "store", "shop", "shopping", "mart",
-            "jiomart", "instamart", "snapdeal", "nykaa", "grocery",
-            "groceries", "food delivery", "ecommerce", "lenskart",
-            "firstcry", "purplle", "tata cliq", "tatacliq", "croma",
-            "reliance digital", "vijay sales", "decathlon", "ikea",
-            "urban company", "urbanclap", "eatsure", "dominos",
-            "mcdonalds", "kfc", "pizza", "restaurant", "cafe",
-            "blinkit", "milkbasket", "country delight", "licious",
-            "freshmenu", "box8", "faasos", "behrouz", "oven story"
+        BANKS to listOf(
+            "bank", "banking", "hdfc", "icici", "sbi", "axis", "kotak",
+            "idfc", "canara", "pnb", "bob", "bandhan", "rbl",
+            "indusind", "federal", "yono", "imobile", "bob world",
+            "union", "baroda", "punjab national", "central bank",
+            "indian overseas", "uco", "bank of india", "bank of maharashtra",
+            "karnataka bank", "karur", "city union", "dhanlaxmi",
+            "south indian bank", "tamilnad mercantile", "jammu kashmir",
+            "jk bank", "ausmall", "equitas", "ujjivan", "suryoday",
+            "fincare", "jana", "esaf", "nainital", "cosmos", "saraswat"
         ),
-        FINANCE to listOf(
-            "bank", "banking", "upi", "pay", "payments", "wallet",
-            "loan", "loans", "credit", "debit", "insurance", "mutual",
-            "nps", "epf", "itr", "tax", "gst", "invoice", "accounting",
-            "hdfc", "icici", "sbi", "axis", "kotak", "idfc", "canara",
-            "pnb", "bob", "union bank", "indian bank", "yes bank",
-            "federal bank", "bandhan", "rbl", "indusind", "au bank",
-            "bhim", "phonepe", "paytm", "gpay", "cred", "mobikwik",
-            "freecharge", "payzapp", "slice", "jupiter", "fi money",
-            "niyo", "razorpay", "cashfree", "bajaj finserv",
-            "bajaj finance", "tata capital", "lic", "policybazaar",
-            "acko", "digit insurance", "groww pay", "navi", "kreditbee",
-            "moneyview", "earlysalary", "paisabazaar", "bankbazaar",
-            "clear tax", "cleartax", "tally", "zoho books", "khata",
-            "khatabook", "okcredit", "vyapar", "billing", "finance",
-            "financial", "emi", "interest", "fd", "rd", "ppf",
-            "pension", "provident", "salary", "expense", "budget",
-            "money manager", "splitwise", "famPay", "fampay"
+        UPI_CARDS to listOf(
+            "upi", "pay", "payments", "wallet", "bhim", "phonepe",
+            "paytm", "gpay", "cred", "mobikwik", "freecharge",
+            "payzapp", "slice", "jupiter", "fi money", "niyo",
+            "razorpay", "cashfree", "famPay", "fampay", "cards",
+            "card", "prepaid", "fastag recharge", "bill pay",
+            "bill payment", "recharge", "dth recharge", "money transfer",
+            "send money", "rupee", "rupees", "paisa", "cashback",
+            "rewards", "points", "amazon pay", "airtel money",
+            "jio pay", "jiopay", "whatsapp pay", "samsung pay"
+        ),
+        GOVT to listOf(
+            "aadhaar", "aadhar", "digilocker", "umang", "govt",
+            "government", "passport", "voter", "rta", "parivahan",
+            "mparivahan", "meeseva", "tgspdcl", "ecourts", "ecourt",
+            "mygov", "mypan", "maadhaar", "epfo", "esic", "cowin",
+            "aarogya setu", "setu", "digiyatra", "election", "eci",
+            "pan card", "driving licence", "driving license",
+            "challan", "court", "legal", "india gov", "pm kisan",
+            "pmkisan", "jan dhan", "ration", "pds", "electricity board",
+            "water board", "municipal", "ghmdc", "ghmc", "bbmp",
+            "property tax", "birth certificate", "income certificate",
+            "caste certificate", "domicile", "land records", "dharani",
+            "bhoomi", "bhulekh", "khasra", "khatauni", "7/12",
+            "spdcl", "discom", "bijli", "vidyut", "mseb", "tneb",
+            "kseb", "bescom", "tsspdcl", "apspdcl", "apepdcl"
+        ),
+        NOTES to listOf(
+            "todoist", "notion", "obsidian", "keep notes", "notebook",
+            "notes", "note", "evernote", "onenote", "bear notes",
+            "joplin", "simplenote", "color note", "colornote",
+            "note taking", "diary", "journal", "todo", "to do",
+            "task", "tasks", "checklist", "reminders", "reminder",
+            "planner", "organizer", "evernote", "zoho notebook",
+            "microsoft to do", "google tasks", "ticktick", "any do",
+            "anydo", "wunderlist", "habit tracker", "habits"
+        ),
+        DOCUMENTS to listOf(
+            "pdf", "scanner", "turboscan", "drive", "dropbox",
+            "docs", "sheets", "slides", "word", "files",
+            "file manager", "rar", "zip", "acrobat", "ilovepdf",
+            "pdf reader", "camscanner", "adobe scan", "microsoft lens",
+            "office lens", "scanbot", "genius scan", "vflat",
+            "onedrive", "box drive", "mega drive", "terabox"
+        ),
+        WORK to listOf(
+            "fedex", "delhivery", "courier", "logistics", "shipping",
+            "parcel", "business", "work", "invoice", "accounting",
+            "gst", "tally", "vyapar", "khatabook", "okcredit",
+            "billing", "zoho books", "khata", "itr", "tax", "cleartax",
+            "clear tax", "income tax", "epf", "nps", "pension",
+            "provident", "salary", "hrms", "attendance", "payroll",
+            "crm", "salesforce", "hubspot", "zoho", "freshworks",
+            "shopify", "seller", "seller central", "amazon seller",
+            "flipkart seller", "meesho supplier", "indiamart",
+            "tradeindia", "justdial business", "google business",
+            "linkedin jobs", "naukri", "indeed", "shine jobs",
+            "monster jobs", "foundit", "apna jobs", "workindia",
+            "internshala", "jobs", "job search", "career", "resume",
+            "cv maker", "dtdc", "bluedart", "blue dart", "ecom express",
+            "xpressbees", "shadowfax", "porter", "borzo", "shiprocket"
+        ),
+        HOME_SERVICES to listOf(
+            "tcl", "miracast", "urban company", "urbanclap", "home",
+            "appliance", "smart home", "tv remote", "remote control",
+            "chromecast", "fire tv", "android tv", "google home",
+            "alexa", "echo", "smart bulb", "smart plug", "cctv",
+            "security camera", "doorbell", "intercom", "society",
+            "apartment", "nobroker", "magicbricks", "99acres",
+            "housing", "square yards", "property", "real estate",
+            "rent", "rental", "pg", "hostel booking", "coliving",
+            "cleaning service", "plumber", "electrician", "carpenter",
+            "painter", "pest control", "salon at home", "yes madam",
+            "housejoy", "bro4u", "snabbit", "pronto"
+        ),
+        CAB to listOf(
+            "cab", "cabs", "taxi", "uber", "ola", "rapido", "ather",
+            "bharat taxi", "cardekho", "bikedekho", "driveu",
+            "gomechanic", "park", "parkplus", "railone", "rail",
+            "tsavaari", "tora", "revv", "savaari", "irctc", "train",
+            "trains", "bus", "metro", "maps", "map", "navigation",
+            "gps", "fastag", "toll", "petrol", "fuel", "ev charging",
+            "parking", "car", "bike", "vehicle service", "mechanic",
+            "zoomcar", "self drive", "car rental", "bike rental",
+            "bounce", "yulu", "vogo", "drivezy", "mychoize",
+            "indrive", "in drive", "blusmart", "blu smart",
+            "namma yatri", "yatri", "auto rickshaw", "rickshaw",
+            "confirmtkt", "railyatri", "ixigo trains", "redbus",
+            "abhibus", "tsrtc", "apsrtc", "ksrtc", "msrtc",
+            "delhi metro", "hyderabad metro", "bmrcl", "dmrc",
+            "compass", "location", "ola electric", "ather energy",
+            "tvs iqube", "bajaj chetak", "hero vida", "revolt",
+            "okinawa", "ampere", "pure ev", "komaki", "lectrix"
+        ),
+        TRAVEL_HOTELS to listOf(
+            "travel", "hotel", "hotels", "flight", "flights",
+            "skyscanner", "spicejet", "trivago", "easemytrip",
+            "bharatyatra", "bookmyshow", "justickets", "pvr",
+            "inox", "ticketnew", "makemytrip", "goibibo", "yatra",
+            "expedia", "agoda", "oyo", "treebo", "fabhotels",
+            "cleartrip", "ixigo", "airbnb", "hostel", "tourism",
+            "tourist", "holiday", "vacation", "trip", "booking",
+            "indigo", "air india", "vistara", "akasa", "emirates",
+            "qatar airways", "singapore airlines", "lufthansa",
+            "british airways", "cathay", "thai airways", "malaysia airlines",
+            "airasia", "air asia", "go first", "goair", "alliance air",
+            "star air", "flybig", "ticket booking", "movie tickets",
+            "event tickets", "district by zomato", "insider",
+            "paytm insider", "holidify", "thrillophilia", "klook",
+            "viator", "getyourguide", "headout", "wanderon",
+            "incredible india", "packing", "long drive"
+        ),
+        VIDEO to listOf(
+            "ott", "tv", "movies", "movie", "cinema", "hotstar",
+            "zee5", "sonyliv", "aha", "mx", "netflix", "youtube",
+            "reels", "shorts", "video", "videos", "vlc", "voot",
+            "jiocinema", "disney", "hulu", "hbo", "vimeo",
+            "dailymotion", "player", "web series", "series", "serial",
+            "episodes", "streaming", "live tv", "dish tv", "tata sky",
+            "d2h", "sun nxt", "sunnxt", "hoichoi", "altbalaji",
+            "erosnow", "shemaroo", "hungama play", "mxplayer",
+            "capcut", "kinemaster", "inshot", "filmora", "discovery",
+            "dramabox", "flixfox", "jojo", "lionsgate", "livmobile",
+            "ottplay", "quicktv", "vanced", "vega", "reelshort",
+            "dramawave", "shortmax", "flextv", "minitv", "amazon mini",
+            "stage app", "ullu", "prime video", "apple tv",
+            "jio tv", "jiotv", "airtel xstream", "xstream",
+            "watcho", "distrotv", "plex", "kodi", "stremio"
+        ),
+        AUDIO to listOf(
+            "music", "songs", "song", "radio", "podcast", "podcasts",
+            "bhajan", "spotify", "gaana", "jiosaavn", "saavn", "wynk",
+            "hungama", "audible", "audiobook", "audiobooks", "mp3",
+            "audio player", "equalizer", "ringtone", "ringtones",
+            "kuku fm", "kukufm", "pocket fm", "pocketfm", "storytel",
+            "apple music", "tidal", "deezer", "soundcloud", "shazam",
+            "voice recorder", "recorder", "fm radio", "air radio",
+            "prasar bharati", "newsonair", "spotify lite"
         ),
         HEALTH to listOf(
             "doctor", "hospital", "pharmacy", "medicine", "medicines",
             "fitness", "yoga", "meditation", "health", "ayush", "abha",
-            "plantix", "agriculture", "apollo", "practo", "pharmeasy",
-            "1mg", "netmeds", "medplus", "wellness", "workout",
-            "aarogya", "ayurveda", "ayurvedic", "homeopathy", "clinic",
-            "diagnostic", "lab test", "blood", "sugar", "bp monitor",
-            "step counter", "pedometer", "sleep", "calorie", "diet",
-            "nutrition", "weight loss", "gym", "running", "cycling",
-            "strava", "cure fit", "curefit", "cult fit", "healthifyme",
-            "mindfulness", "calm", "headspace", "pranayama", "surya",
-            "farmer", "farming", "crop", "kisan", "mandi", "agri"
+            "plantix", "agriculture", "patanjali", "apollo", "practo",
+            "pharmeasy", "1mg", "netmeds", "medplus", "wellness",
+            "workout", "aarogya", "ayurveda", "ayurvedic", "homeo",
+            "homeopathy", "clinic", "diagnostic", "lab test", "blood",
+            "sugar", "bp monitor", "step counter", "pedometer", "sleep",
+            "calorie", "diet", "nutrition", "weight loss", "gym",
+            "running", "cycling", "strava", "curefit", "cult fit",
+            "healthifyme", "mindfulness", "calm", "headspace",
+            "pranayama", "farmer", "farming", "crop", "kisan", "mandi",
+            "agri", "fitelo", "heart rate", "hqr", "jadibooti",
+            "aushadhi", "medlife", "cure", "noisefit", "peaklife",
+            "fitbit", "google fit", "samsung health", "mi fit",
+            "zepp", "noisefit", "boat wave", "fastrack reflex",
+            "goqii", "healthians", "thyrocare", "lal pathlabs",
+            "dr lal", "srl diagnostics", "metropolis", "orange health",
+            "mfine", "docprime", "lybrate", "eka care", "ekacare",
+            "tata health", "mediassist", "insurance health"
         ),
         EDUCATION to listOf(
             "course", "courses", "learn", "learning", "school", "exam",
@@ -329,42 +530,43 @@ object AppCategorizer {
             "coaching", "tuition", "physics", "chemistry", "maths",
             "math", "english speaking", "spoken", "vocabulary",
             "grammar", "quiz", "gk", "current affairs", "upsc", "ssc",
-            "neet", "jee", "gate exam", "ias", "ips", "bank exam",
-            "railway exam", "testbook", "gradeup", "adda247", "pw",
+            "neet", "jee", "ias", "ips", "testbook", "adda247",
             "physics wallah", "vedantu", "toppr", "extramarks",
-            "skillshare", "edx", "nptel", "swayam", "diksha"
+            "skillshare", "edx", "nptel", "swayam", "diksha",
+            "pratilipi", "kindle", "ebook", "ebooks", "books",
+            "reading", "pocket", "magazine", "audiobook reading",
+            "story", "stories", "novel", "comics", "manga", "webtoon",
+            "wattpad", "inkitt", "dreame", "goodnovel", "pocket novel",
+            "kuku", "matrubharti", "storymirror", "juggernaut"
         ),
-        NEWS to listOf(
+        NEWS_APPS to listOf(
             "news", "newspaper", "samachar", "etv", "tv9", "aaj tak",
-            "reading", "inshorts", "dailyhunt", "kindle", "ebook",
-            "ebooks", "books", "pocket", "magazine", "hindu newspaper",
-            "times of india", "toi", "ndtv", "zee news", "abp",
-            "india today", "indiatoday", "bbc", "cnn", "republic",
-            "news18", "tv18", "sakshi", "eenadu", "andhra jyothy",
-            "telugu news", "hindi news", "live news", "breaking news",
-            "editorial", "articles", "blog", "medium"
+            "inshorts", "dailyhunt", "hindu newspaper", "times of india",
+            "toi", "ndtv", "zee news", "abp", "india today",
+            "indiatoday", "bbc", "cnn", "republic", "news18", "sakshi",
+            "eenadu", "andhra jyothy", "telugu news", "hindi news",
+            "live news", "breaking news", "editorial", "articles",
+            "blog", "medium", "way2news", "public app", "lokal",
+            "josh talks", "the print", "theprint", "scroll",
+            "the wire", "quint", "newslaundry", "alt news", "boom",
+            "deccan herald", "deccan chronicle", "the tribune",
+            "hindustan times", "indian express", "business standard",
+            "economic times", "mint", "livemint", "moneycontrol news"
         ),
-        VIDEO to listOf(
-            "ott", "tv", "movies", "movie", "cinema", "hotstar",
-            "zee5", "sonyliv", "aha", "mx", "prime video", "netflix",
-            "youtube", "reels", "shorts", "video", "videos", "vlc",
-            "voot", "jiocinema", "jio cinema", "disney", "hulu",
-            "hbo", "apple tv", "vimeo", "dailymotion", "player",
-            "web series", "series", "serial", "episodes", "streaming",
-            "live tv", "dish tv", "tata sky", "d2h", "sun nxt",
-            "sunnxt", "hoichoi", "altbalaji", "erosnow", "shemaroo",
-            "hungama play", "mxplayer", "kmplayer", "bsplayer",
-            "capcut", "kinemaster", "inshot", "vn editor", "filmora"
-        ),
-        AUDIO to listOf(
-            "music", "songs", "song", "radio", "podcast", "podcasts",
-            "bhajan", "devotional audio", "spotify", "gaana",
-            "jiosaavn", "saavn", "wynk", "hungama", "audible",
-            "audiobook", "audiobooks", "stotra", "aarti", "chalisa",
-            "mp3", "audio player", "equalizer", "ringtone", "ringtones",
-            "kuku fm", "kukufm", "pocket fm", "pocketfm", "storytel",
-            "amazon audible", "apple music", "tidal", "deezer",
-            "soundcloud", "shazam", "voice recorder", "recorder"
+        SHOPPING to listOf(
+            "amazon", "flipkart", "meesho", "myntra", "ajio",
+            "bigbasket", "blinkit", "zepto", "swiggy", "zomato",
+            "dunzo", "mall", "store", "shop", "shopping", "mart",
+            "jiomart", "instamart", "snapdeal", "nykaa", "grocery",
+            "groceries", "food delivery", "ecommerce", "lenskart",
+            "firstcry", "purplle", "tata cliq", "tatacliq", "croma",
+            "reliance digital", "vijay sales", "decathlon", "ikea",
+            "eatsure", "dominos", "mcdonalds", "kfc", "pizza",
+            "restaurant", "cafe", "milkbasket", "country delight",
+            "licious", "freshmenu", "box8", "faasos", "behrouz",
+            "oven story", "play store", "google play", "app store",
+            "galaxy store", "getapps", "apkpure", "apkmirror",
+            "fdroid", "f droid", "aurora store", "huawei appgallery"
         ),
         COMMUNICATION to listOf(
             "whatsapp", "telegram", "signal", "gmail", "outlook",
@@ -374,8 +576,8 @@ object AppCategorizer {
             "teams", "slack", "discord", "imo", "viber", "jiochat",
             "call recorder", "calls", "caller", "sms", "inbox",
             "yahoo mail", "proton mail", "zoho mail", "spark mail",
-            "google voice", "duo", "facetime", "wechat", "line app",
-            "hike", "arattai", "kavach", "sanchar"
+            "google voice", "duo", "wechat", "line app", "hike",
+            "arattai", "sanchar", "mails", "e mail"
         ),
         SOCIAL to listOf(
             "facebook", "instagram", "threads", "twitter", "linkedin",
@@ -383,44 +585,19 @@ object AppCategorizer {
             "pinterest", "tiktok", "social", "dating", "tinder",
             "bumble", "hinge", "quora", "tumblr", "mastodon",
             "clubhouse", "koo", "chingari", "roposo", "trell",
-            "public app", "lokal", "apnamart social", "community",
-            "matrimony", "shaadi", "bharat matrimony", "jeevansathi"
-        ),
-        TRAVEL to listOf(
-            "irctc", "train", "trains", "flight", "flights", "hotel",
-            "hotels", "booking", "maps", "map", "navigation", "bus",
-            "cab", "ola", "uber", "rapido", "yatra", "makemytrip",
-            "goibibo", "redbus", "incredible india", "travel",
-            "expedia", "agoda", "oyo", "treebo", "fabhotels",
-            "cleartrip", "ixigo", "confirmtkt", "railyatri",
-            "where is my train", "metro", "delhi metro", "hyderabad metro",
-            "tsrtc", "apsrtc", "ksrtc", "msrtc", "fastag", "toll",
-            "petrol", "fuel", "ev charging", "parking", "compass gps",
-            "gps", "location", "weather travel", "airbnb", "hostel",
-            "tourism", "tourist", "holiday", "vacation", "trip"
-        ),
-        DOCUMENTS to listOf(
-            "pdf", "scanner", "scan", "drive", "docs", "sheets",
-            "slides", "office", "aadhaar", "aadhar", "digilocker",
-            "umang", "govt", "government", "passport", "voter",
-            "rta", "parivahan", "dropbox", "notion", "evernote",
-            "acrobat", "wps", "camscanner", "documents", "document",
-            "files", "file manager", "keep notes", "notes", "note",
-            "word", "excel", "powerpoint", "ppt", "onedrive",
-            "zoho writer", "libreoffice", "ilovepdf", "pdf reader",
-            "epfo", "esic", "passport seva", "mparivahan", "digiyatra",
-            "cowin", "setu", "aarogya setu", "mygov", "india gov",
-            "election", "eci", "pan card", "pan", "driving licence",
-            "driving license", "vehicle", "challan", "court", "legal"
+            "community", "matrimony", "shaadi", "bharat matrimony",
+            "jeevansathi", "public", "lokal app"
         ),
         PHOTOS to listOf(
-            "camera", "photos", "photo", "gallery", "picsart", "canva",
-            "snapseed", "lightroom", "photo editor", "image", "images", "collage", "filter", "filters",
-            "beauty camera", "selfie", "portrait", "photography",
-            "gcam", "open camera", "proshot", "facetune", "airbrush",
-            "pixlr", "photopea", "background eraser", "bg remover",
-            "remove bg", "poster maker", "banner maker", "logo maker",
-            "thumbnail maker"
+            "camera", "photos", "photo", "gallery", "albums", "album",
+            "picsart", "canva", "snapseed", "lightroom", "image",
+            "images", "collage", "filter", "filters", "beauty camera",
+            "selfie", "portrait", "photography", "gcam", "open camera",
+            "hidden camera", "proshot", "facetune", "airbrush", "pixlr",
+            "background eraser", "bg remover", "remove bg",
+            "poster maker", "banner maker", "logo maker",
+            "thumbnail maker", "google photos", "mi gallery",
+            "samsung gallery", "oneplus gallery", "vivo gallery"
         ),
         DEVELOPMENT to listOf(
             "github", "gitlab", "coding", "code", "termux",
@@ -430,7 +607,7 @@ object AppCategorizer {
             "api", "json", "terminal", "ssh", "linux", "ubuntu",
             "docker", "kubernetes", "aws", "azure", "firebase",
             "code editor", "ide", "git", "devops", "sql", "database",
-            "postman", "figma", "canva design"
+            "postman", "figma"
         ),
         GAMES to listOf(
             "game", "games", "ludo", "candy crush", "pubg", "bgmi",
@@ -442,31 +619,33 @@ object AppCategorizer {
             "clash", "coc", "roblox", "minecraft", "gta", "asphalt",
             "real racing", "car racing", "bike racing", "shooting",
             "sniper", "zombie", "candy", "bubble", "solitaire",
-            "sudoku", "crossword", "word game", "quiz game"
+            "sudoku", "crossword", "word game", "quiz game",
+            "cricbuzz", "espncricinfo", "hotstar cricket", "ipl",
+            "cricket", "football", "sports", "sport"
         ),
-        UTILITIES to listOf(
-            "chrome", "brave", "firefox", "opera", "browser", "edge",
-            "samsung internet", "duckduckgo", "file manager", "cleaner",
-            "vpn", "keyboard", "wallpaper", "launcher", "backup",
-            "antivirus", "calculator", "calendar", "clock", "weather",
-            "settings", "tools", "toolbox", "torch", "flashlight",
+        BROWSERS_UTILITIES to listOf(
+            "chrome", "brave", "firefox", "opera", "browser",
+            "browsers", "edge", "samsung internet", "duckduckgo",
+            "twilight", "cleaner", "vpn", "keyboard", "wallpaper",
+            "launcher", "backup", "antivirus", "calculator",
+            "calendar", "clock", "weather", "settings", "themes",
+            "theme", "tools", "toolbox", "torch", "flashlight",
             "compass", "translate", "translator", "qr", "barcode",
             "qr scanner", "speed test", "speedtest", "wifi", "hotspot",
             "data usage", "battery", "storage", "ram", "booster",
             "junk", "cache cleaner", "app lock", "applock", "locker",
             "password manager", "authenticator", "2fa", "otp",
             "alarm", "timer", "stopwatch", "unit converter",
-            "converter", "currency converter", "voice recorder",
-            "screen recorder", "screenshot", "shareit", "xender",
-            "nearby share", "files by google", "gboard", "swiftkey",
-            "fancy keyboard", "theme", "themes", "icon pack",
-            "widget", "widgets", "live wallpaper", "ringtone maker",
-            "caller tune", "truecaller blocker", "spam blocker",
-            "saarthi", "grokphoneagent", "phone tools"
+            "converter", "currency converter", "screen recorder",
+            "screenshot", "shareit", "xender", "nearby share",
+            "gboard", "swiftkey", "icon pack", "widget", "widgets",
+            "live wallpaper", "ringtone maker", "imanager",
+            "phone manager", "device care", "security", "optimizer",
+            "saarthi", "grokphoneagent", "phone tools", "blue light",
+            "night mode", "eye care", "reading mode"
         )
     )
 
-    /** Whole-token only: substring/prefix matching would misfire. */
     private val EXACT_ONLY: Set<String> = setOf(
         "pay", "tv", "mx", "x", "ola", "aha", "share", "shares",
         "chart", "charts", "dhan", "kite", "angel", "meet", "mail",
@@ -477,13 +656,17 @@ object AppCategorizer {
         "bgmi", "pubg", "coc", "gta", "mpl", "toi", "abp", "bbc",
         "cnn", "etv", "tv9", "1mg", "5paisa", "surya", "isha",
         "gita", "puja", "pooja", "note", "notes", "word", "code",
-        "git", "api", "sql", "aws", "ide", "trip", "tour", "cafe",
+        "git", "api", "sql", "aws", "ide", "trip", "cafe",
         "pizza", "kfc", "oyo", "zoom", "line", "hike", "calm",
         "sleep", "diet", "gym", "crop", "mandi", "agri", "exam",
         "class", "math", "quiz", "book", "books", "song", "songs",
         "radio", "video", "photo", "image", "scan", "docs",
         "drive", "files", "store", "shop", "mart", "mall", "game",
-        "slot", "poker", "chess", "ludo", "news", "blog", "medium"
+        "slot", "poker", "chess", "ludo", "news", "blog", "medium",
+        "home", "car", "bike", "rail", "cure", "work", "jobs",
+        "card", "cards", "bank", "loan", "roar", "vega", "jojo",
+        "hqr", "fit", "zip", "rar", "pdf", "tcl", "pvr", "inox",
+        "park", "scanner", "railone", "zavo", "tribe", "wint", "gamma", "kimi"
     )
 
     private fun tokens(text: String): List<String> =
@@ -505,22 +688,17 @@ object AppCategorizer {
             return keyword in tokens
         }
         if (tokens.any { it == keyword || it.startsWith(keyword) }) return true
-        // Distinctive long words inside a glued package segment,
-        // e.g. com.incredibleindia.app, com.paytmmall.app (mall is
-        // exact-only, paytm prefix-matches its segment token start).
-        if (keyword.length >= 7 && segments.any { it.contains(keyword) }) {
+        if (keyword.length >= 7 &&
+            (segments + tokens).any { it.contains(keyword) }
+        ) {
             return true
         }
         return false
     }
 
-    private fun matchRules(
-        text: String,
-        segments: List<String>
-    ): String? {
+    private fun matchRules(text: String, segments: List<String>): String? {
         val toks = tokens(text)
         val norm = normalized(text)
-        // Specific phrases before generic keywords.
         for ((folder, phrases) in SPECIFIC_PHRASES) {
             if (phrases.any { keywordMatches(it, toks, norm, segments) }) {
                 return folder
@@ -534,70 +712,76 @@ object AppCategorizer {
         return null
     }
 
-    /** Every ApplicationInfo.category constant mapped. */
+    /**
+     * Android category fallback, narrowed (Step 7.2):
+     * PRODUCTIVITY (7) maps to NOTHING — it alone never means
+     * Documents (that caused Documents = 152 on device).
+     */
     private fun folderForAndroidCategory(category: Int): String? = when (category) {
-        0 -> GAMES          // CATEGORY_GAME
-        1 -> AUDIO          // CATEGORY_AUDIO
-        2 -> VIDEO          // CATEGORY_VIDEO
-        3 -> PHOTOS         // CATEGORY_IMAGE
-        4 -> SOCIAL         // CATEGORY_SOCIAL
-        5 -> NEWS           // CATEGORY_NEWS
-        6 -> TRAVEL         // CATEGORY_MAPS
-        7 -> DOCUMENTS      // CATEGORY_PRODUCTIVITY
-        8 -> UTILITIES      // CATEGORY_ACCESSIBILITY
-        else -> null        // CATEGORY_UNDEFINED (-1): fall through
+        0 -> GAMES
+        1 -> AUDIO
+        2 -> VIDEO
+        3 -> PHOTOS
+        4 -> SOCIAL
+        5 -> NEWS_APPS
+        6 -> CAB
+        7 -> null // PRODUCTIVITY: never Documents on its own
+        8 -> BROWSERS_UTILITIES
+        else -> null
     }
 
-    /** Folder for one app. Never null: fallback guarantees placement. */
+    /** Group for one app; OTHER is the internal fallback. */
     fun categorize(
         app: LauncherAppInfo,
         overrides: Map<String, String> = emptyMap()
     ): String {
-        // 1. Manual override (canonical or display name stored).
         overrides[app.packageName]?.let { override ->
             canonicalFolder(override)?.let { return it }
         }
-        // 2. Exact package dictionary (incl. own app, browsers).
         EXACT_PACKAGES[app.packageName]?.let { return it }
-        // Label exactly "X" is the social app; a stray x token in
-        // other labels must not pull apps into Social.
         if (app.label.trim().equals("X", ignoreCase = true)) return SOCIAL
-        // 3. Label keyword rules.
         matchRules(app.label, emptyList())?.let { return it }
-        // 4. Package keyword rules.
         val segments = app.packageName.lowercase()
             .split('.').filter { it.isNotEmpty() }
         matchRules(segments.joinToString(" "), segments)?.let { return it }
-        // 5. Android category (undefined falls through).
         folderForAndroidCategory(app.androidCategory)?.let { return it }
-        // 6/7. System, then fallback.
-        if (app.isSystem) return SYSTEM
+        if (app.isSystem) return SYSTEM_OTHER
         return OTHER
     }
 
     /**
-     * All apps grouped by folder, in [FOLDERS] display order, apps
-     * sorted by label inside each folder. Empty folders are omitted.
+     * All 27 groups in page order, including empty groups (stable
+     * card positions). System + Other fallback merge into
+     * System & Other. Every app appears exactly once.
      */
     fun categorizeAll(
         apps: List<LauncherAppInfo>,
         overrides: Map<String, String> = emptyMap()
     ): LinkedHashMap<String, List<LauncherAppInfo>> {
-        val grouped = apps.groupBy { categorize(it, overrides) }
+        val grouped = apps.groupBy {
+            val folder = categorize(it, overrides)
+            if (folder == OTHER) SYSTEM_OTHER else folder
+        }
         val result = LinkedHashMap<String, List<LauncherAppInfo>>()
         for (folder in FOLDERS) {
-            val inFolder = grouped[folder].orEmpty()
+            result[folder] = grouped[folder].orEmpty()
                 .sortedBy { it.label.lowercase() }
-            if (inFolder.isNotEmpty()) result[folder] = inFolder
         }
         return result
     }
+
+    /** Apps that fell back to Other (audit list, separately). */
+    fun otherApps(
+        apps: List<LauncherAppInfo>,
+        overrides: Map<String, String> = emptyMap()
+    ): List<LauncherAppInfo> = apps
+        .filter { categorize(it, overrides) == OTHER }
+        .sortedBy { it.label.lowercase() }
 
     data class Audit(val total: Int, val placed: Int, val missing: Int) {
         fun line(): String = "Total apps $total | Placed $placed | Missing $missing"
     }
 
-    /** Missing must always be 0: categorize() never drops an app. */
     fun audit(
         apps: List<LauncherAppInfo>,
         overrides: Map<String, String> = emptyMap()
@@ -607,27 +791,35 @@ object AppCategorizer {
     }
 
     /**
-     * Full audit export text (Step 7.1): every folder with count,
-     * app label + package name, Other Apps list complete. Shared
-     * by Saarthi Tools export and the launcher long-press export.
+     * Audit export: folder counts, label + package per app, and
+     * the complete Other list separately (Step 7.2).
      */
     fun auditText(
         apps: List<LauncherAppInfo>,
         overrides: Map<String, String> = emptyMap()
     ): String {
         val grouped = categorizeAll(apps, overrides)
+        val other = otherApps(apps, overrides)
         val audit = audit(apps, overrides)
         return buildString {
             appendLine("Saarthi Phone Agent — app folders audit")
             appendLine(audit.line())
+            appendLine(
+                "Documents & PDF: ${grouped[DOCUMENTS].orEmpty().size} | " +
+                    "Other (inside System & Other): ${other.size}"
+            )
             appendLine()
             for (folder in FOLDERS) {
                 val inFolder = grouped[folder].orEmpty()
-                appendLine("${displayName(folder)} ($folder) — ${inFolder.size} apps")
+                appendLine("$folder — ${inFolder.size} apps")
                 for (app in inFolder) {
                     appendLine("  ${app.label}  [${app.packageName}]")
                 }
                 appendLine()
+            }
+            appendLine("Other Apps - Check & Move (complete list) — ${other.size} apps")
+            for (app in other) {
+                appendLine("  ${app.label}  [${app.packageName}]")
             }
         }
     }

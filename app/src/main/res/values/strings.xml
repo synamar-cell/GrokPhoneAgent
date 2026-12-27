@@ -2,4 +2,7 @@
 <resources>
     <string name="app_name">Saarthi Phone Agent</string>
     <string name="accessibility_service_description">Lets Saarthi Phone Agent read the current screen (package, activity, UI nodes) and perform approved tap/type actions. It never acts without a fresh screen snapshot and your approval.</string>
+    <string name="widget_saarthi_groups_name">Saarthi Groups</string>
+    <string name="widget_saarthi_groups_description">Open Saarthi app groups: Daily, Life and Work folders</string>
+    <string name="shortcut_saarthi_groups">Saarthi Groups</string>
 </resources>

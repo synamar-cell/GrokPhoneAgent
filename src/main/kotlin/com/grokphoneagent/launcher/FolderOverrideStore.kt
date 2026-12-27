@@ -72,8 +72,9 @@ class FolderOverrideStore(private val file: File) {
                 if (j >= text.length || text[j] != ':') break
                 j = skipWhitespace(text, j + 1)
                 val (value, afterValue) = readJsonString(text, j) ?: break
-                if (key.isNotEmpty() && value in AppCategorizer.FOLDERS) {
-                    result[key] = value
+                val canonical = AppCategorizer.canonicalFolder(value)
+                if (key.isNotEmpty() && canonical != null) {
+                    result[key] = canonical
                 }
                 i = afterValue
             }

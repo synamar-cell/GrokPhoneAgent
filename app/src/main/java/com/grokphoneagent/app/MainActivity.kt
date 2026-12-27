@@ -86,6 +86,9 @@ class MainActivity : Activity() {
         layout.addView(exportButton)
         layout.addView(button("TRANSACTION HISTORY / ROLLBACK") { showTransactionHistory() })
         layout.addView(button("EXPORT APP FOLDERS") { exportAppFolders() })
+        layout.addView(button("SAARTHI GROUPS") {
+            startActivity(Intent(this, LauncherActivity::class.java))
+        })
         opacityButton = button("") { cycleCardOpacity() }
         layout.addView(opacityButton)
         refreshOpacityButton()

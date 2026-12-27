@@ -2,7 +2,6 @@ package com.grokphoneagent.app
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -15,7 +14,6 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -44,23 +42,19 @@ import com.grokphoneagent.launcher.RssParser
 import java.io.File
 
 /**
- * Step 7 Launcher Mode: Saarthi Phone Agent as the Android HOME app.
- * Display name only; package/applicationId remain com.grokphoneagent
- * so updates install over v0.6.0.
+ * Saarthi Groups (Step 7.2, WITHOUT launcher replacement):
+ * a normal in-app screen with 27 usage groups on three swipeable
+ * pages (Daily | Life | Work), opened from the "Saarthi Groups"
+ * app entry, home-screen widget, or static shortcut. It is NOT
+ * a HOME launcher: no HOME intent category, no set-as-Home flow.
+ * The vivo system launcher stays default; its Home page and left
+ * News page are untouched by Saarthi.
  *
- * All launcher apps live in named usage folders on at most two
- * swipeable pages (search on top, fixed dock at the bottom,
- * wallpaper visible behind semi-transparent folders). Phone Tools
- * (MainActivity) is unchanged and reachable from the dock
- * "Saarthi Tools" button or by long-pressing empty launcher area.
- *
- * No uninstall / disable / clear-data anywhere in v1. Long-press
- * an app only offers Move to folder / App info. Manual moves are
- * saved to Download/grokphoneagent-app-folders.json (shared
- * storage, survives uninstall/reinstall).
- *
- * App list + icons are cached in memory; a package added/removed
- * broadcast marks the cache dirty. Home presses do not rescan.
+ * Search on top, Saarthi Tools + News buttons in the header.
+ * Phone Tools (MainActivity) is a separate entry. No uninstall /
+ * disable / clear-data; long-press offers Move / App info only.
+ * Overrides: Download/grokphoneagent-app-folders.json.
+ * App list/icons cached; package broadcasts mark cache dirty.
  */
 class LauncherActivity : Activity() {
 
@@ -71,7 +65,7 @@ class LauncherActivity : Activity() {
     )
 
     private lateinit var searchBox: EditText
-    private lateinit var firstRunBanner: LinearLayout
+    private var newsOverlayOpen = false
     private lateinit var pager: HorizontalScrollView
     private lateinit var pagerContent: LinearLayout
     private lateinit var pageDots: LinearLayout
@@ -100,11 +94,52 @@ class LauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = FrameLayout(this)
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(18, 18, 20))
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(36), dp(12), dp(8))
         }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "Saarthi Groups"
+            setTextColor(Color.WHITE)
+            textSize = 24f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(TextView(this).apply {
+            text = "News"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = roundedBackground(ACCENT, dp(18))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener { showNewsOverlay() }
+        })
+        header.addView(TextView(this).apply {
+            text = "Saarthi Tools"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = roundedBackground(Color.rgb(46, 204, 113), dp(18))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setOnClickListener {
+                startActivity(Intent(this@LauncherActivity, MainActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(dp(8), 0, 0, 0) })
+        column.addView(header, matchWrap())
+        column.addView(TextView(this).apply {
+            text = "Daily Groups  |  Life Groups  |  Work Groups — swipe"
+            setTextColor(Color.argb(210, 255, 255, 255))
+            textSize = 13f
+        }, matchWrap(topMargin = dp(2)))
 
         searchBox = EditText(this).apply {
             hint = "\uD83D\uDD0D  Search apps"
@@ -123,32 +158,7 @@ class LauncherActivity : Activity() {
                 }
             })
         }
-        column.addView(searchBox, matchWrap())
-
-        firstRunBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBackground(CardOpacity.SOLID, dp(20))
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            visibility = View.GONE
-        }
-        firstRunBanner.addView(TextView(this).apply {
-            text = "Set Saarthi Phone Agent as your Home app to see all apps " +
-                "in named folders on one or two pages. Fully reversible: " +
-                "switch back to the vivo launcher anytime in Settings. " +
-                "Your old home pages are not deleted."
-            setTextColor(Color.WHITE)
-            textSize = 14f
-        })
-        firstRunBanner.addView(TextView(this).apply {
-            text = "Set Saarthi Phone Agent as Home app"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = roundedBackground(Color.argb(200, 33, 150, 243), dp(24))
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            setOnClickListener { requestHomeRole() }
-        }, matchWrap(topMargin = dp(10)))
-        column.addView(firstRunBanner, matchWrap(topMargin = dp(10)))
+        column.addView(searchBox, matchWrap(topMargin = dp(10)))
 
         pagerContent = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -178,7 +188,6 @@ class LauncherActivity : Activity() {
         }
         column.addView(pageDots, matchWrap())
 
-        column.addView(buildDock(), matchWrap(topMargin = dp(4)))
 
         root.addView(
             column,
@@ -214,10 +223,6 @@ class LauncherActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        updateFirstRunBanner()
-        // Pressing Home always returns to Page 1 (daily folders),
-        // the second of four dots; News is one swipe left.
-        scrollToHomePage()
         val opacity = LauncherAppLoader.settingsStore().loadOpacity()
         if (opacity != cardOpacity) {
             cardOpacity = opacity
@@ -236,14 +241,16 @@ class LauncherActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Standard launcher behaviour: Back on Home stays Home. */
+    /** Normal activity: Back closes overlay, else leaves Saarthi. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (overlay.visibility == View.VISIBLE) {
             hideOverlay()
             if (searchBox.text.isNotEmpty()) searchBox.setText("")
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
         }
-        // Otherwise do nothing: stay on the launcher home.
     }
 
     // ---------------------------------------------------------------
@@ -292,24 +299,16 @@ class LauncherActivity : Activity() {
     // ---------------------------------------------------------------
 
     /**
-     * Four pages total: Page 0 News only (left), Page 1 daily
-     * folders (centre/Home), Page 2, Page 3 remaining + System +
-     * Other. Folder pages are 3 cols x 3 rows of bigger cards in
-     * canonical order, empty folders hidden, pages rebalanced.
+     * Three group pages inside the Saarthi app (Step 7.2):
+     * Daily Groups | Life Groups | Work Groups, 3x3 solid cards
+     * in fixed positions, empty groups keep their card (count 0).
+     * No News page and no old-Home recreation in the pager: vivo
+     * system launcher owns Home + left News.
      */
     private fun renderFolderPages() {
         pagerContent.removeAllViews()
-        val folderNames = folders.keys.toList()
         val pageWidth = resources.displayMetrics.widthPixels - dp(24)
-        pagerContent.addView(
-            buildNewsPage(),
-            LinearLayout.LayoutParams(
-                pageWidth, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        val pages = folderNames.chunked(AppCategorizer.FOLDERS_PER_PAGE)
-            .ifEmpty { listOf(emptyList()) }
-        for (pageFolders in pages) {
+        for (pageFolders in AppCategorizer.PAGE_GROUPS) {
             val grid = GridView(this).apply {
                 numColumns = 3
                 horizontalSpacing = dp(10)
@@ -332,28 +331,30 @@ class LauncherActivity : Activity() {
                 )
             )
         }
-        scrollToHomePage()
         updatePageDots(pager.scrollX)
     }
 
-    /** Total dots: News page + folder pages. */
-    private fun totalPageCount(): Int =
-        1 + maxOf(1, AppCategorizer.pageCount(folders.size))
-
-    private fun scrollToHomePage() {
-        val pageWidth = resources.displayMetrics.widthPixels - dp(24)
-        pager.post {
-            pager.scrollTo(pageWidth, 0)
-            updatePageDots(pageWidth)
-        }
-    }
+    /** Three dots: Daily, Life, Work. */
+    private fun totalPageCount(): Int = 3
 
     /**
-     * Page 0: LIVE NEWS FEED (Google Discover style cards), not an
-     * apps grid. Public RSS only; cached cards show offline with
-     * their updated time; a failed feed is hidden, never blank.
-     * News Apps folder stays separately on Folder Page 2.
+     * Live news inside Saarthi (header News button -> overlay),
+     * not a pager page and not the vivo left News page. Public
+     * RSS only; cached cards show offline; failed feed hidden.
+     * News Apps group stays separately on Life Groups.
      */
+    private fun showNewsOverlay() {
+        newsOverlayOpen = true
+        overlay.removeAllViews()
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply { setMargins(dp(10), dp(70), dp(10), dp(40)) }
+        overlay.addView(buildNewsPage(), params)
+        overlay.visibility = View.VISIBLE
+        maybeRefreshNews()
+    }
+
     private fun buildNewsPage(): View {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -392,7 +393,7 @@ class LauncherActivity : Activity() {
                     "Updated " + NewsFeeds.timeAgo(
                         newsUpdatedMillis, System.currentTimeMillis()
                     ) + " \u00B7 swipe right for folders"
-                else -> "Swipe right for folders"
+                else -> "Live headlines"
             }
             setTextColor(Color.argb(210, 255, 255, 255))
             textSize = 12f
@@ -418,9 +419,7 @@ class LauncherActivity : Activity() {
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 setOnClickListener {
                     newsChip = chip
-                    renderFolderPages()
-                    // Stay on the News page after chip tap.
-                    pager.post { pager.scrollTo(0, 0); updatePageDots(0) }
+                    showNewsOverlay()
                 }
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -572,9 +571,6 @@ class LauncherActivity : Activity() {
             if (cache.items.isNotEmpty()) {
                 newsItems = cache.items
                 newsUpdatedMillis = cache.updatedMillis
-                if (apps.isNotEmpty()) {
-                    renderFolderPages()
-                }
             }
         }
         if (newsCacheStore().isStale(System.currentTimeMillis())) {
@@ -608,20 +604,11 @@ class LauncherActivity : Activity() {
             runOnUiThread {
                 newsLoading = false
                 if (sorted.isNotEmpty()) {
-                    val wasOnNewsPage = pager.scrollX <
-                        (resources.displayMetrics.widthPixels - dp(24)) / 2
                     newsItems = sorted
                     newsUpdatedMillis = now
-                    renderFolderPages()
-                    if (wasOnNewsPage) {
-                        pager.post {
-                            pager.scrollTo(0, 0)
-                            updatePageDots(0)
-                        }
-                    }
-                } else if (newsItems.isEmpty()) {
-                    renderFolderPages()
-                    pager.post { pager.scrollTo(0, 0); updatePageDots(0) }
+                    if (newsOverlayOpen) showNewsOverlay()
+                } else if (newsItems.isEmpty() && newsOverlayOpen) {
+                    showNewsOverlay()
                     Toast.makeText(
                         this,
                         "News feeds unavailable; showing cached news",
@@ -641,7 +628,7 @@ class LauncherActivity : Activity() {
                 ).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("User-Agent", "SaarthiPhoneAgent/0.7.1")
+                setRequestProperty("User-Agent", "SaarthiPhoneAgent/0.7.2")
             }
             if (connection.responseCode !in 200..299) {
                 null
@@ -672,7 +659,7 @@ class LauncherActivity : Activity() {
                     connectTimeout = 8000
                     readTimeout = 8000
                     setRequestProperty(
-                        "User-Agent", "SaarthiPhoneAgent/0.7.1"
+                        "User-Agent", "SaarthiPhoneAgent/0.7.2"
                     )
                 }
                 connection.inputStream.use {
@@ -720,25 +707,32 @@ class LauncherActivity : Activity() {
 
     private fun folderAccent(folder: String): Int = when (folder) {
         AppCategorizer.COMMUNICATION -> Color.rgb(46, 204, 113)
-        AppCategorizer.FINANCE -> Color.rgb(39, 174, 96)
+        AppCategorizer.BANKS -> Color.rgb(39, 174, 96)
+        AppCategorizer.UPI_CARDS -> Color.rgb(0, 150, 136)
         AppCategorizer.TRADING -> Color.rgb(22, 160, 133)
         AppCategorizer.ASTROLOGY -> Color.rgb(243, 156, 18)
         AppCategorizer.SOCIAL -> Color.rgb(52, 152, 219)
         AppCategorizer.AUDIO -> Color.rgb(155, 89, 182)
         AppCategorizer.VIDEO -> Color.rgb(231, 76, 60)
-        AppCategorizer.AI -> Color.rgb(0, 188, 212)
         AppCategorizer.SHOPPING -> Color.rgb(255, 112, 67)
-        AppCategorizer.TRAVEL -> Color.rgb(41, 182, 246)
-        AppCategorizer.PHOTOS -> Color.rgb(236, 64, 122)
-        AppCategorizer.DOCUMENTS -> Color.rgb(255, 193, 7)
-        AppCategorizer.NEWS -> Color.rgb(120, 144, 156)
+        AppCategorizer.TRAVEL_HOTELS -> Color.rgb(41, 182, 246)
+        AppCategorizer.CAB -> Color.rgb(3, 169, 244)
         AppCategorizer.HEALTH -> Color.rgb(102, 187, 106)
+        AppCategorizer.NEWS_APPS -> Color.rgb(120, 144, 156)
+        AppCategorizer.PHOTOS -> Color.rgb(236, 64, 122)
+        AppCategorizer.AI -> Color.rgb(0, 188, 212)
         AppCategorizer.EDUCATION -> Color.rgb(92, 107, 192)
-        AppCategorizer.UTILITIES -> Color.rgb(158, 158, 158)
-        AppCategorizer.DEVELOPMENT -> Color.rgb(38, 198, 218)
+        AppCategorizer.GOVT -> Color.rgb(255, 143, 0)
+        AppCategorizer.BROWSERS_UTILITIES -> Color.rgb(158, 158, 158)
+        AppCategorizer.DOCUMENTS -> Color.rgb(255, 193, 7)
+        AppCategorizer.NOTES -> Color.rgb(255, 213, 79)
+        AppCategorizer.WORK -> Color.rgb(121, 85, 72)
+        AppCategorizer.LOANS -> Color.rgb(239, 83, 80)
+        AppCategorizer.HOME_SERVICES -> Color.rgb(141, 110, 99)
+        AppCategorizer.RECIPES -> Color.rgb(255, 138, 101)
         AppCategorizer.GAMES -> Color.rgb(171, 71, 188)
-        AppCategorizer.SYSTEM -> Color.rgb(117, 117, 117)
-        else -> Color.rgb(255, 87, 34)
+        AppCategorizer.DEVELOPMENT -> Color.rgb(38, 198, 218)
+        else -> Color.rgb(117, 117, 117)
     }
 
     /** Solid dark card (#1C1C1E) with subtle border + shadow. */
@@ -802,9 +796,11 @@ class LauncherActivity : Activity() {
                 text = AppCategorizer.displayName(folder)
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                textSize = 16f
+                textSize = 15f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 maxLines = 2
+                breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setLineSpacing(0f, 1.05f)
             }, matchWrap(topMargin = dp(6)))
@@ -858,6 +854,7 @@ class LauncherActivity : Activity() {
         entries: List<AppEntry>,
         showFolderName: Boolean
     ) {
+        newsOverlayOpen = false
         overlay.removeAllViews()
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -903,6 +900,7 @@ class LauncherActivity : Activity() {
     }
 
     private fun hideOverlay() {
+        newsOverlayOpen = false
         overlay.visibility = View.GONE
         overlay.removeAllViews()
     }
@@ -1031,108 +1029,13 @@ class LauncherActivity : Activity() {
     }
 
     // ---------------------------------------------------------------
-    // Dock: Phone, Messages, Camera, Saarthi Tools
-    // ---------------------------------------------------------------
-
-    private fun buildDock(): LinearLayout {
-        val dock = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = cardBackground(CardOpacity.SOLID, dp(26))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        dock.addView(dockButton("Phone", Intent(Intent.ACTION_DIAL)), dockParams())
-        dock.addView(
-            dockButton(
-                "Messages",
-                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
-            ),
-            dockParams()
-        )
-        dock.addView(
-            dockButton("Camera", Intent(MediaStore.ACTION_IMAGE_CAPTURE)),
-            dockParams()
-        )
-        val toolsCell = dockCell("Saarthi Tools", null) {
-            startActivity(Intent(this, MainActivity::class.java))
-        }
-        dock.addView(toolsCell, dockParams())
-        return dock
-    }
-
-    private fun dockParams(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-
-    private fun dockButton(label: String, intent: Intent): LinearLayout {
-        val resolved = try {
-            packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        } catch (e: Exception) {
-            null
-        }
-        val icon = try {
-            resolved?.loadIcon(packageManager)
-        } catch (e: Exception) {
-            null
-        }
-        return dockCell(label, icon) {
-            if (resolved == null) {
-                Toast.makeText(this, "$label app not found", Toast.LENGTH_SHORT).show()
-            } else {
-                try {
-                    startActivity(
-                        Intent(intent).apply {
-                            component = ComponentName(
-                                resolved.activityInfo.packageName,
-                                resolved.activityInfo.name
-                            )
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                    )
-                } catch (e: Exception) {
-                    Toast.makeText(
-                        this, "Could not open $label", Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun dockCell(
-        label: String,
-        icon: Drawable?,
-        onClick: () -> Unit
-    ): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setOnClickListener { onClick() }
-            addView(ImageView(this@LauncherActivity).apply {
-                if (icon != null) {
-                    setImageDrawable(icon)
-                } else {
-                    setImageResource(android.R.drawable.sym_def_app_icon)
-                }
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            addView(TextView(this@LauncherActivity).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                textSize = 12f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                maxLines = 1
-            })
-        }
-    }
-
-    // ---------------------------------------------------------------
     // Long-press menu: tools, audit, export, set-as-home
     // ---------------------------------------------------------------
 
     private fun showLauncherMenu() {
         val audit = AppCategorizer.audit(apps.map { it.info }, overrideStore().load())
         AlertDialog.Builder(this)
-            .setTitle("Saarthi Phone Agent Launcher")
+            .setTitle("Saarthi Groups")
             .setMessage(
                 audit.line() + "\n" +
                     folders.entries.joinToString("\n") { (folder, inFolder) ->
@@ -1141,15 +1044,13 @@ class LauncherActivity : Activity() {
             )
             .setItems(
                 arrayOf(
-                    "Open Phone Tools",
-                    "Export app folder audit (.txt)",
-                    "Set Saarthi Phone Agent as Home app"
+                    "Open Saarthi Tools",
+                    "Export app folder audit (.txt)"
                 )
             ) { _, which ->
                 when (which) {
                     0 -> startActivity(Intent(this, MainActivity::class.java))
                     1 -> exportAudit(audit)
-                    2 -> requestHomeRole()
                 }
             }
             .setNegativeButton("Close", null)
@@ -1182,56 +1083,6 @@ class LauncherActivity : Activity() {
     }
 
     // ---------------------------------------------------------------
-    // Default-home handling (reversible, old pages untouched)
-    // ---------------------------------------------------------------
-
-    private fun isDefaultHome(): Boolean {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val resolved = try {
-            packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        } catch (e: Exception) {
-            null
-        }
-        return resolved?.activityInfo?.packageName == packageName
-    }
-
-    private fun updateFirstRunBanner() {
-        firstRunBanner.visibility = if (isDefaultHome()) View.GONE else View.VISIBLE
-    }
-
-    private fun requestHomeRole() {
-        val roleManager = getSystemService(RoleManager::class.java)
-        if (roleManager != null &&
-            roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
-            !roleManager.isRoleHeld(RoleManager.ROLE_HOME)
-        ) {
-            try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(
-                    roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME),
-                    REQUEST_HOME_ROLE
-                )
-                return
-            } catch (e: Exception) {
-                // Fall through to Home settings.
-            }
-        }
-        try {
-            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
-        } catch (e: Exception) {
-            try {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
-            } catch (e2: Exception) {
-                Toast.makeText(
-                    this,
-                    "Open Settings > Apps > Default apps > Home app",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------
     // Small view helpers
     // ---------------------------------------------------------------
 
@@ -1251,7 +1102,6 @@ class LauncherActivity : Activity() {
         }
 
     companion object {
-        private const val REQUEST_HOME_ROLE = 7001
         const val AUDIT_FILE_NAME = "saarthi-app-folders-audit.txt"
         private val ACCENT: Int = Color.rgb(255, 193, 7)
     }
