@@ -5,6 +5,11 @@ import com.grokphoneagent.launcher.FolderOverrideStore
 import com.grokphoneagent.launcher.CardOpacity
 import com.grokphoneagent.launcher.LauncherAppInfo
 import com.grokphoneagent.launcher.LauncherSettingsStore
+import com.grokphoneagent.launcher.NewsCacheStore
+import com.grokphoneagent.launcher.NewsFeedDef
+import com.grokphoneagent.launcher.NewsFeeds
+import com.grokphoneagent.launcher.NewsItem
+import com.grokphoneagent.launcher.RssParser
 import java.io.File
 import java.nio.file.Files
 
@@ -1341,12 +1346,14 @@ fun main() {
         }
     }
 
-    test("Step 7: 20 named folders fit on at most two pages") {
+    test("Step 7.1: 20 named folders, 9 per page, three folder pages") {
         checkEquals(20, AppCategorizer.FOLDERS.size, "20 usage folders")
         checkEquals(20, AppCategorizer.FOLDERS.toSet().size, "folder names unique")
         checkEquals(1, AppCategorizer.pageCount(0), "no folders = one page")
-        checkEquals(1, AppCategorizer.pageCount(12), "12 folders = one page")
-        checkEquals(2, AppCategorizer.pageCount(20), "all 20 folders = two pages")
+        checkEquals(1, AppCategorizer.pageCount(9), "9 folders = one page")
+        checkEquals(2, AppCategorizer.pageCount(18), "18 folders = two pages")
+        checkEquals(3, AppCategorizer.pageCount(20), "all 20 folders = three pages")
+        checkEquals(9, AppCategorizer.FOLDERS_PER_PAGE, "3x3 bigger cards")
         check(
             AppCategorizer.FOLDERS.last() == AppCategorizer.OTHER,
             "fallback folder listed last with count shown"
@@ -1685,6 +1692,79 @@ fun main() {
                 "cycle Transparent -> Solid"
             )
             checkEquals(235, CardOpacity.SOLID.alpha, "solid = 92% opacity")
+        } finally {
+            f.cleanup()
+        }
+    }
+
+
+    test("Step 7.1 news: RSS parser, cache, chips, time-ago, failed feed") {
+        val feed = NewsFeedDef("Sakshi", NewsFeeds.TELUGU, "https://example.invalid/rss")
+        val xml = """
+            <?xml version="1.0"?><rss><channel>
+            <item><title><![CDATA[క్రికెట్ వార్త &amp; స్కోరు]]></title>
+            <link>https://example.com/a1</link>
+            <pubDate>Sun, 27 Dec 2026 03:40:01 +0000</pubDate>
+            <media:content url="https://example.com/img1.jpg" medium="image"/>
+            <description>&lt;p&gt;summary&lt;/p&gt;</description></item>
+            <item><title>Second &lt;Headline&gt;</title>
+            <link>https://example.com/a2</link>
+            <pubDate>Sun, 27 Dec 2026 01:40:01 +0000</pubDate>
+            <enclosure url="https://example.com/img2.png" type="image/png"/></item>
+            <item><title>No link item</title></item>
+            </channel></rss>
+        """.trimIndent()
+        val items = RssParser.parse(xml, feed)
+        checkEquals(2, items.size, "parsed items, linkless skipped")
+        check(items[0].title.contains("క్రికెట్"), "Telugu title kept: ${items[0].title}")
+        check(items[0].title.contains("&"), "entity decoded")
+        checkEquals("https://example.com/img1.jpg", items[0].imageUrl, "media image")
+        checkEquals("https://example.com/img2.png", items[1].imageUrl, "enclosure image")
+        check(items[0].publishedMillis > items[1].publishedMillis, "dates parsed")
+        checkEquals("Sakshi", items[0].source, "source from feed")
+        // Failed / malformed feed: empty, never crash.
+        check(RssParser.parse("", feed).isEmpty(), "empty feed hidden")
+        check(RssParser.parse("<html>not rss</html>", feed).isEmpty(), "html hidden")
+        check(RssParser.parse("<rss><item><title>x", feed).isEmpty(), "truncated hidden")
+        // Chips + filtering; every chip has a verified feed.
+        val mixed = items + NewsItem(
+            "Match report", "https://example.com/s1", "Hindu Sport",
+            NewsFeeds.SPORTS, items[0].publishedMillis
+        )
+        checkEquals(3, NewsFeeds.filterByChip(mixed, NewsFeeds.ALL).size, "All chip")
+        checkEquals(2, NewsFeeds.filterByChip(mixed, NewsFeeds.TELUGU).size, "Telugu chip")
+        checkEquals(1, NewsFeeds.filterByChip(mixed, NewsFeeds.SPORTS).size, "Sports chip")
+        checkEquals(
+            NewsFeeds.CHIPS, NewsFeeds.availableChips(),
+            "all chips have feeds"
+        )
+        check(
+            NewsFeeds.FEEDS.all { it.url.startsWith("https://") },
+            "public https RSS only"
+        )
+        // Time ago.
+        val now = 1_800_000_000_000L
+        checkEquals("just now", NewsFeeds.timeAgo(now - 10_000, now), "just now")
+        checkEquals("14h ago", NewsFeeds.timeAgo(now - 14 * 3_600_000L, now), "14h")
+        checkEquals("2d ago", NewsFeeds.timeAgo(now - 50 * 3_600_000L, now), "2d")
+        checkEquals("", NewsFeeds.timeAgo(0L, now), "unknown date blank")
+        // Cache round-trip in shared storage (offline + reinstall).
+        val f = Fixture()
+        try {
+            val download = File(f.root, "Download").apply { mkdirs() }
+            val store = NewsCacheStore(File(download, NewsCacheStore.FILE_NAME))
+            check(store.load().items.isEmpty(), "cache starts empty")
+            check(store.isStale(now), "empty cache stale")
+            check(store.save(mixed, now), "cache saved")
+            val reloaded = NewsCacheStore(
+                File(download, NewsCacheStore.FILE_NAME)
+            ).load()
+            checkEquals(now, reloaded.updatedMillis, "cache updated time")
+            checkEquals(mixed.size, reloaded.items.size, "cache items")
+            checkEquals(mixed[0].title, reloaded.items[0].title, "cache Telugu title")
+            checkEquals(mixed[0].imageUrl, reloaded.items[0].imageUrl, "cache image metadata")
+            check(!store.isStale(now + 60_000L), "fresh cache not stale")
+            check(store.isStale(now + 31 * 60_000L), "old cache stale")
         } finally {
             f.cleanup()
         }

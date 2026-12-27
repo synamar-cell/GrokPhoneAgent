@@ -29,12 +29,18 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ScrollView
 import android.widget.Toast
 import android.widget.BaseAdapter
 import com.grokphoneagent.launcher.AppCategorizer
 import com.grokphoneagent.launcher.FolderOverrideStore
 import com.grokphoneagent.launcher.CardOpacity
 import com.grokphoneagent.launcher.LauncherAppInfo
+import com.grokphoneagent.launcher.NewsCacheStore
+import com.grokphoneagent.launcher.NewsFeedDef
+import com.grokphoneagent.launcher.NewsFeeds
+import com.grokphoneagent.launcher.NewsItem
+import com.grokphoneagent.launcher.RssParser
 import java.io.File
 
 /**
@@ -76,6 +82,11 @@ class LauncherActivity : Activity() {
     private var folders: LinkedHashMap<String, List<AppEntry>> = linkedMapOf()
     @Volatile private var cacheDirty = true
     @Volatile private var loading = false
+    private var newsItems: List<NewsItem> = emptyList()
+    private var newsUpdatedMillis: Long = 0L
+    private var newsChip: String = NewsFeeds.ALL
+    @Volatile private var newsLoading = false
+    private val imageCache = mutableMapOf<String, android.graphics.Bitmap>()
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -204,12 +215,16 @@ class LauncherActivity : Activity() {
     override fun onResume() {
         super.onResume()
         updateFirstRunBanner()
+        // Pressing Home always returns to Page 1 (daily folders),
+        // the second of four dots; News is one swipe left.
+        scrollToHomePage()
         val opacity = LauncherAppLoader.settingsStore().loadOpacity()
         if (opacity != cardOpacity) {
             cardOpacity = opacity
             if (apps.isNotEmpty()) renderFolderPages()
         }
         loadAppsIfNeeded()
+        maybeRefreshNews()
     }
 
     override fun onDestroy() {
@@ -276,10 +291,22 @@ class LauncherActivity : Activity() {
     // Folder pages
     // ---------------------------------------------------------------
 
+    /**
+     * Four pages total: Page 0 News only (left), Page 1 daily
+     * folders (centre/Home), Page 2, Page 3 remaining + System +
+     * Other. Folder pages are 3 cols x 3 rows of bigger cards in
+     * canonical order, empty folders hidden, pages rebalanced.
+     */
     private fun renderFolderPages() {
         pagerContent.removeAllViews()
         val folderNames = folders.keys.toList()
         val pageWidth = resources.displayMetrics.widthPixels - dp(24)
+        pagerContent.addView(
+            buildNewsPage(),
+            LinearLayout.LayoutParams(
+                pageWidth, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         val pages = folderNames.chunked(AppCategorizer.FOLDERS_PER_PAGE)
             .ifEmpty { listOf(emptyList()) }
         for (pageFolders in pages) {
@@ -305,13 +332,365 @@ class LauncherActivity : Activity() {
                 )
             )
         }
+        scrollToHomePage()
         updatePageDots(pager.scrollX)
     }
 
+    /** Total dots: News page + folder pages. */
+    private fun totalPageCount(): Int =
+        1 + maxOf(1, AppCategorizer.pageCount(folders.size))
+
+    private fun scrollToHomePage() {
+        val pageWidth = resources.displayMetrics.widthPixels - dp(24)
+        pager.post {
+            pager.scrollTo(pageWidth, 0)
+            updatePageDots(pageWidth)
+        }
+    }
+
+    /**
+     * Page 0: LIVE NEWS FEED (Google Discover style cards), not an
+     * apps grid. Public RSS only; cached cards show offline with
+     * their updated time; a failed feed is hidden, never blank.
+     * News Apps folder stays separately on Folder Page 2.
+     */
+    private fun buildNewsPage(): View {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground(CardOpacity.SOLID, dp(24))
+            elevation = dp(6).toFloat()
+            setPadding(dp(14), dp(12), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ).apply { setMargins(dp(2), dp(10), dp(2), dp(6)) }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "Saarthi News"
+            setTextColor(Color.WHITE)
+            textSize = 22f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(TextView(this).apply {
+            text = "\u21BB Refresh"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = roundedBackground(ACCENT, dp(18))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener { refreshNews(force = true) }
+        })
+        panel.addView(header, matchWrap())
+        panel.addView(TextView(this).apply {
+            text = when {
+                newsLoading && newsItems.isEmpty() -> "Loading news\u2026"
+                newsUpdatedMillis > 0L ->
+                    "Updated " + NewsFeeds.timeAgo(
+                        newsUpdatedMillis, System.currentTimeMillis()
+                    ) + " \u00B7 swipe right for folders"
+                else -> "Swipe right for folders"
+            }
+            setTextColor(Color.argb(210, 255, 255, 255))
+            textSize = 12f
+        }, matchWrap(topMargin = dp(3)))
+
+        // Category chips; a chip with no feed is hidden.
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        for (chip in NewsFeeds.availableChips()) {
+            val selected = chip == newsChip
+            chips.addView(TextView(this).apply {
+                text = chip
+                textSize = 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                background = roundedBackground(
+                    if (selected) ACCENT
+                    else Color.argb(70, 255, 255, 255),
+                    dp(16)
+                )
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setOnClickListener {
+                    newsChip = chip
+                    renderFolderPages()
+                    // Stay on the News page after chip tap.
+                    pager.post { pager.scrollTo(0, 0); updatePageDots(0) }
+                }
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(8), 0) })
+        }
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }
+        panel.addView(chipScroll, matchWrap())
+
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val visible = NewsFeeds.filterByChip(newsItems, newsChip)
+        if (visible.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = if (newsLoading) {
+                    "Loading latest headlines\u2026"
+                } else {
+                    "No headlines yet. Tap Refresh when you are " +
+                        "online; cached news will show here offline."
+                }
+                setTextColor(Color.WHITE)
+                textSize = 15f
+                setPadding(dp(6), dp(18), dp(6), dp(18))
+            }, matchWrap())
+        }
+        for (item in visible) {
+            list.addView(
+                buildNewsCard(item),
+                matchWrap(topMargin = dp(10))
+            )
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(list)
+        }
+        panel.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        val wrapper = FrameLayout(this)
+        wrapper.addView(panel)
+        return wrapper
+    }
+
+    private fun buildNewsCard(item: NewsItem): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBackground(
+                Color.argb(255, 38, 38, 42), dp(18)
+            )
+            elevation = dp(4).toFloat()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            contentDescription = "${item.title}, ${item.source}"
+            setOnClickListener { openArticle(item) }
+        }
+        if (item.imageUrl.isNotBlank()) {
+            val image = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = roundedBackground(
+                    Color.argb(80, 255, 255, 255), dp(14)
+                )
+                contentDescription = item.title
+            }
+            card.addView(
+                image,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(180)
+                )
+            )
+            loadNewsImage(item.imageUrl, image)
+        }
+        card.addView(TextView(this).apply {
+            text = item.title
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.12f)
+        }, matchWrap(topMargin = dp(8)))
+        val meta = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val ago = NewsFeeds.timeAgo(
+            item.publishedMillis, System.currentTimeMillis()
+        )
+        meta.addView(TextView(this).apply {
+            text = item.source + if (ago.isNotEmpty()) " \u00B7 $ago" else ""
+            setTextColor(Color.argb(215, 255, 255, 255))
+            textSize = 13f
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        meta.addView(TextView(this).apply {
+            text = "\u2197 Share"
+            setTextColor(ACCENT)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(dp(10), dp(6), dp(4), dp(6))
+            setOnClickListener { shareArticle(item) }
+        })
+        card.addView(meta, matchWrap(topMargin = dp(5)))
+        return card
+    }
+
+    private fun openArticle(item: NewsItem) {
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(item.link))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            Toast.makeText(
+                this, "Could not open article", Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun shareArticle(item: NewsItem) {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, item.title)
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    item.title + "\n" + item.link
+                )
+            }
+            startActivity(Intent.createChooser(send, "Share news"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Share unavailable", Toast.LENGTH_SHORT)
+                .show()
+        }
+    }
+
+    private fun newsCacheStore(): NewsCacheStore = NewsCacheStore(
+        File(LauncherAppLoader.downloadDir(), NewsCacheStore.FILE_NAME)
+    )
+
+    /** Show cache instantly; refresh in background if stale. */
+    private fun maybeRefreshNews() {
+        if (newsItems.isEmpty()) {
+            val cache = newsCacheStore().load()
+            if (cache.items.isNotEmpty()) {
+                newsItems = cache.items
+                newsUpdatedMillis = cache.updatedMillis
+                if (apps.isNotEmpty()) {
+                    renderFolderPages()
+                }
+            }
+        }
+        if (newsCacheStore().isStale(System.currentTimeMillis())) {
+            refreshNews(force = false)
+        }
+    }
+
+    private fun refreshNews(force: Boolean) {
+        if (newsLoading) return
+        if (!force && !newsCacheStore()
+                .isStale(System.currentTimeMillis())
+        ) {
+            return
+        }
+        newsLoading = true
+        Thread {
+            val merged = mutableListOf<NewsItem>()
+            for (feed in NewsFeeds.FEEDS) {
+                // Failed feed hidden: skip, never crash/blank.
+                val xml = fetchFeed(feed) ?: continue
+                merged += RssParser.parse(xml, feed)
+            }
+            val sorted = merged
+                .distinctBy { it.link }
+                .sortedByDescending { it.publishedMillis }
+                .take(80)
+            val now = System.currentTimeMillis()
+            if (sorted.isNotEmpty()) {
+                newsCacheStore().save(sorted, now)
+            }
+            runOnUiThread {
+                newsLoading = false
+                if (sorted.isNotEmpty()) {
+                    val wasOnNewsPage = pager.scrollX <
+                        (resources.displayMetrics.widthPixels - dp(24)) / 2
+                    newsItems = sorted
+                    newsUpdatedMillis = now
+                    renderFolderPages()
+                    if (wasOnNewsPage) {
+                        pager.post {
+                            pager.scrollTo(0, 0)
+                            updatePageDots(0)
+                        }
+                    }
+                } else if (newsItems.isEmpty()) {
+                    renderFolderPages()
+                    pager.post { pager.scrollTo(0, 0); updatePageDots(0) }
+                    Toast.makeText(
+                        this,
+                        "News feeds unavailable; showing cached news",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun fetchFeed(feed: NewsFeedDef): String? {
+        var connection: java.net.HttpURLConnection? = null
+        return try {
+            connection = (
+                java.net.URL(feed.url).openConnection()
+                    as java.net.HttpURLConnection
+                ).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", "SaarthiPhoneAgent/0.7.1")
+            }
+            if (connection.responseCode !in 200..299) {
+                null
+            } else {
+                connection.inputStream.bufferedReader(
+                    Charsets.UTF_8
+                ).use { it.readText() }
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /** Simple async image load + memory cache; placeholder on fail. */
+    private fun loadNewsImage(url: String, target: ImageView) {
+        imageCache[url]?.let {
+            target.setImageBitmap(it)
+            return
+        }
+        Thread {
+            val bitmap = try {
+                val connection = (
+                    java.net.URL(url).openConnection()
+                        as java.net.HttpURLConnection
+                    ).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty(
+                        "User-Agent", "SaarthiPhoneAgent/0.7.1"
+                    )
+                }
+                connection.inputStream.use {
+                    android.graphics.BitmapFactory.decodeStream(it)
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (bitmap != null) {
+                synchronized(imageCache) { imageCache[url] = bitmap }
+                runOnUiThread { target.setImageBitmap(bitmap) }
+            }
+        }.start()
+    }
+
     private fun updatePageDots(scrollX: Int) {
-        val pageCount = maxOf(1, AppCategorizer.pageCount(folders.size))
+        val pageCount = totalPageCount()
         pageDots.removeAllViews()
-        if (pageCount <= 1) return
         val pageWidth = maxOf(1, resources.displayMetrics.widthPixels - dp(24))
         val current = ((scrollX + pageWidth / 2) / pageWidth)
             .coerceIn(0, pageCount - 1)
@@ -331,12 +710,12 @@ class LauncherActivity : Activity() {
         }
     }
 
-    /** Equal card height: 4 rows + count pill fit the page. */
+    /** Equal card height: 3 bigger rows + count pill fit the page. */
     private fun folderCellHeight(): Int {
         val available = if (pager.height > 0) pager.height
         else resources.displayMetrics.heightPixels - dp(260)
-        val cell = (available - dp(16) - 3 * dp(10)) / 4
-        return cell.coerceIn(dp(118), dp(168))
+        val cell = (available - dp(16) - 2 * dp(10)) / 3
+        return cell.coerceIn(dp(150), dp(210))
     }
 
     private fun folderAccent(folder: String): Int = when (folder) {
@@ -412,7 +791,7 @@ class LauncherActivity : Activity() {
                     rowLayout.addView(ImageView(this@LauncherActivity).apply {
                         if (entry?.icon != null) setImageDrawable(entry.icon)
                         scaleType = ImageView.ScaleType.FIT_CENTER
-                    }, LinearLayout.LayoutParams(dp(27), dp(27)).apply {
+                    }, LinearLayout.LayoutParams(dp(34), dp(34)).apply {
                         setMargins(dp(2), dp(2), dp(2), dp(2))
                     })
                 }
@@ -423,7 +802,7 @@ class LauncherActivity : Activity() {
                 text = AppCategorizer.displayName(folder)
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                textSize = 15f
+                textSize = 16f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END

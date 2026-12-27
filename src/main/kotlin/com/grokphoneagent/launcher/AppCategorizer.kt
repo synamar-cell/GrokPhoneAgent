@@ -104,8 +104,12 @@ object AppCategorizer {
         else -> DISPLAY_NAMES.entries.firstOrNull { it.value == name }?.key
     }
 
-    /** 3 columns x 4 rows; 20 folders fit on at most 2 pages. */
-    const val FOLDERS_PER_PAGE = 12
+    /**
+     * 3 columns x 3 rows = 9 bigger folder cards per page
+     * (Step 7.1 final layout): Page 0 News, Page 1 daily folders
+     * (Home), Page 2, Page 3 remaining + System + Other.
+     */
+    const val FOLDERS_PER_PAGE = 9
 
     fun pageCount(nonEmptyFolderCount: Int): Int =
         if (nonEmptyFolderCount <= 0) 1

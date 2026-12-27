@@ -9,6 +9,9 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- Step 7.1 Page 0 live news: public RSS feeds only. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Declared only, for listApps() package visibility.
          No REQUEST_DELETE_PACKAGES in Step 2: uninstall execution
          is not implemented. -->
